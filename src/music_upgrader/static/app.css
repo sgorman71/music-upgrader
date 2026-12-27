@@ -710,3 +710,13 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
 
 .chart-manual { fill: #51a88a; }
 .chart-legend.manual::before { background: #51a88a; }
+
+/* Candidates backlog triage keeps bulk decisions separate from upgrade plans. */
+.backlog-overview { margin: 1.5rem 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: .5rem; }
+.backlog-summary { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
+.backlog-summary a { display: flex; flex-direction: column; gap: .35rem; padding: .85rem 1rem; border: 1px solid var(--border); border-radius: .4rem; text-decoration: none; }
+.backlog-summary strong { font-size: 1.35rem; }
+.backlog-actions, .backlog-group-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
+.backlog-group { margin-top: 1.5rem; padding-top: .75rem; border-top: 1px solid var(--border); }
+.backlog-count { font-size: .85em; font-weight: normal; }
+.backlog-undo { margin: .75rem 0; }

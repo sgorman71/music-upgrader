@@ -24,7 +24,7 @@ Python module names below are relative to `src/music_upgrader/`.
 | `acquisition.py`, `worker.py` | Durable sequential jobs and existing Tidarr adapter |
 | `policy.py`, `capture.py`, `imports.py` | Measurements, artifact evidence, explicit imports and scoped cleanup |
 | `cli.py` | HTTP client; no direct server database or artifact access |
-| `migrations/` | Ordered transactional SQLite migrations; current schema 15 |
+| `migrations/` | Ordered transactional SQLite migrations; current schema 16 |
 | `tests/`, `scripts/` | Synthetic tests, maintenance and build tools |
 
 The coordinator has three polling threads in one process: download/import polling, Tidal discovery, and independent Lidarr synchronization. Slow catalog reads do not hold up download polling. A persisted catalog policy and batch scheduler govern background discovery; interactive metadata reads retain priority but honor source cooldowns. SQLite retains scans, batches, request history, confirmations, attempts and decisions; no external task service is required. A process lock prevents two coordinators owning one database.
@@ -61,6 +61,10 @@ Background Tidal requests are spaced at least five seconds apart and each batch 
 
 SQLite retains 30 days of sanitized request history: time, endpoint category, album association, interactive/background origin, status, duration and retry delay. Credentials, headers, response bodies and search text are excluded. Cache hits and locally deferred work are distinct from outbound requests. Completed lookup steps are reused across cooldowns, previous edition matches are tried before another search, and identical concurrent lookups share their in-flight work. Existing edition identity, track and import safeguards still apply.
 
+
+## Backlog review decisions
+
+`backlog.py` classifies saved discovery evidence and stores reversible resolution decisions in schema-16 preview/batch/resolution tables. Read-only scan projection adds human-work buckets and decision metadata; it does not overwrite discovery state. Scheduled rechecks therefore retain their normal eligibility and pacing. Fingerprints omit observation timestamps, ordering noise and transient source failures while retaining meaningful baseline, plausible catalog edition, country and upgrade-rule facts. Unchanged completed findings stay resolved; changed evidence reopens the item. Preview/apply/undo do not perform catalog calls or authorize downloads/imports. The owner explicitly applies previewed recommendations; deployment does not bulk-resolve records.
 
 ## Progress observations
 

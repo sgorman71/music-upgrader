@@ -368,6 +368,63 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
             scan = automation_service().view_scan(scan['id'], **candidate_filters())
         return page('candidates.html', scan=scan, inventory_progress=scan['progress'] if scan else automation_service().inventory_status())
 
+    def backlog_service():
+        from .backlog import BacklogService
+        return BacklogService(service, planning.country)
+
+    def backlog_selection(values):
+        if not values or any(not value.isdecimal() or int(value) <= 0 for value in values):
+            raise PlanningError('Select albums to review')
+        return [int(value) for value in values]
+
+    @app.post('/candidates/<scan_id>/backlog/preview')
+    @protected
+    def backlog_preview_form(scan_id):
+        selected_scan(scan_id)
+        if request.form.get('scope') == 'all':
+            preview = backlog_service().preview(scan_id, bucket=request.form.get('bucket') or None)
+        else:
+            preview = backlog_service().preview(scan_id, album_ids=backlog_selection(request.form.getlist('album_ids')))
+        return page('backlog-preview.html', preview=preview)
+
+    @app.post('/candidates/<scan_id>/backlog/resolve')
+    @protected
+    def backlog_resolve_form(scan_id):
+        selected_scan(scan_id)
+        result = backlog_service().resolve(scan_id, request.form.get('token'),
+            backlog_selection(request.form.getlist('album_ids')), request.form.get('decision', 'recommended'))
+        return redirect('/candidates?scan_id=' + scan_id + '&show=resolved&batch_id=' + result['batch_id'])
+
+    @app.post('/candidates/<scan_id>/backlog/undo')
+    @protected
+    def backlog_undo_form(scan_id):
+        selected_scan(scan_id)
+        result = backlog_service().undo(scan_id, request.form.get('batch_id'))
+        from urllib.parse import urlencode
+        return redirect('/candidates?' + urlencode({'scan_id': scan_id, 'show': 'backlog',
+            'undone': result['undone_count'], 'unchanged': result['skipped_count']}))
+
+    @app.post('/api/v1/candidates/scans/<scan_id>/backlog/preview')
+    @protected
+    def backlog_preview_api(scan_id):
+        selected_scan(scan_id)
+        data = payload(['album_ids', 'bucket'])
+        return jsonify(backlog_service().preview(scan_id, album_ids=data.get('album_ids'), bucket=data.get('bucket')))
+
+    @app.post('/api/v1/candidates/scans/<scan_id>/backlog/resolve')
+    @protected
+    def backlog_resolve_api(scan_id):
+        selected_scan(scan_id)
+        data = payload(['token', 'album_ids', 'decision'])
+        return jsonify(backlog_service().resolve(scan_id, data.get('token'), data.get('album_ids'), data.get('decision', 'recommended')))
+
+    @app.post('/api/v1/candidates/scans/<scan_id>/backlog/undo')
+    @protected
+    def backlog_undo_api(scan_id):
+        selected_scan(scan_id)
+        data = payload(['batch_id'])
+        return jsonify(backlog_service().undo(scan_id, data.get('batch_id')))
+
     @app.post('/candidates/scan')
     @protected
     def start_candidate_scan():

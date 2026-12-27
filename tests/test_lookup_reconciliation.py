@@ -73,7 +73,10 @@ class LookupReconciliationTests(unittest.TestCase):
         plan=self.plan();preview=self.preview(plan)
         stamp=preview['tidal']['observed_at']
         with self.service.connect() as db:
-            db.execute('DROP TABLE plan_lookup_evidence');db.execute('PRAGMA user_version=14');db.commit()
+            # Reconstruct a genuine schema-14 database before replaying migration 15.
+            for table in ('backlog_previews', 'backlog_resolutions', 'backlog_batches', 'plan_lookup_evidence'):
+                db.execute('DROP TABLE '+table)
+            db.execute('PRAGMA user_version=14');db.commit()
             migrate(db);migrate(db)
             row=db.execute('SELECT * FROM plan_lookup_evidence').fetchone()
             self.assertEqual(row['observed_at'],stamp)

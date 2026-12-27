@@ -104,7 +104,7 @@ class AutomationUiTests(unittest.TestCase):
         path='/candidates?scan_id='+scan['id']
         self.assertNotIn('Ambiguous album', self.client.get(path, headers=self.auth).text)
         self.assertIn('Ambiguous album', self.client.get(path+'&show=review', headers=self.auth).text)
-        self.assertIn('Needs review (1)', self.client.get(path, headers=self.auth).text)
+        self.assertIn('Needs your choice (1)', self.client.get(path, headers=self.auth).text)
 
 
 class CandidateCheckApiTests(unittest.TestCase):

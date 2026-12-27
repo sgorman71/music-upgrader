@@ -313,6 +313,8 @@ class AutomationService:
         result['skipped_count'] = sum(item['state'] == 'skipped' for item in result['items'])
         with self.service.connect() as db:
             result['expanding'] = not result['expanded'] or bool(db.execute("SELECT 1 FROM discovery_artists WHERE scan_id=? AND state='pending'", (identifier,)).fetchone())
+        from .backlog import BacklogService
+        BacklogService(self.service, self.planning.country).project(result)
         return result
 
     def view_scan(self, identifier, quality='all', codec='all', bits='all', rate='all', sort='artist', direction='asc', check_status='all', checked='all', checked_from='', checked_to='', local_dates=False):
