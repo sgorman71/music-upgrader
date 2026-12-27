@@ -35,6 +35,16 @@
 {% if report.staged_evidence %}<p>Staged files: {{report.staged_evidence}}</p>{% endif %}
 <p>Attempt: {{job.attempted_at|default(plan.created_at)|utc_time}}</p>
 <p>Verification: {{report.outcome|default('review_required')|replace('_',' ')}}</p>
+{% if job.retry_of %}<p>Retry of missing tracks. Previously staged files are retained.</p>{% endif %}
+{% if report.track_choices %}
+<p><strong>{{report.importable_count}} verified upgrades out of {{report.track_choices|length}} expected tracks.</strong> Other library tracks will stay as they are.</p>
+<table><caption>All expected tracks</caption><thead><tr><th>Track</th><th>Status</th></tr></thead><tbody>
+{% for track in report.track_choices %}<tr><td>{{track.disc}} / {{track.number}} · {{track.title}}</td><td>{{track.state|title}}</td></tr>{% endfor %}
+</tbody></table>
+{% if report.missing_tracks %}<p role="status"><strong>Missing tracks:</strong> {% for track in report.missing_tracks %}{{track.disc}} / {{track.number}} — {{track.title}}{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+{% endif %}
+{% if report.kept_at %}<p role="status">Staged files kept. You can import verified upgrades or retry missing tracks later.</p>{% endif %}
+
 <p>Requested quality: {{report.requested_quality|default('MAX')}} stereo · Catalog quality: {{report.catalog_quality|default('Unknown',true)}}</p>
 {% for reason in report.reasons|default([]) %}<p>{{reason|replace('_',' ')}}</p>{% endfor %}
 <div class="quality-comparison"><section><h4>Existing library · Lidarr reported</h4><p><strong>{{job.existing_quality|default("Unknown")}}</strong></p></section><section><h4>Downloaded files · measured</h4><p><strong>{{job.downloaded_quality|default("Unknown")}}</strong></p></section></div>
@@ -45,7 +55,7 @@
 {% set delivered = track.delivered|default({}) %}
 <tr>
 <td>{{track.disc|default('?')}} / {{track.number|default(loop.index)}} · {{track.title|default('Track title unavailable',true)}}</td>
-{% set existing = track.baseline|default(track.existing|default({})) %}<td>{{existing.codec|default('Unknown',true)}} · {{existing.bits|default('Unknown',true)}} bit · {{existing.sample_rate_hz|default('Unknown',true)}} Hz · {{existing.channels|default('Unknown',true)}} channels</td>
+{% set existing = track.baseline|default(track.existing|default({})) %}<td>{{existing.codec|default('Unknown',true)}} · {% if existing.codec|default('')|lower in ['mp3','aac'] %}Lossy (bit depth not applicable){% else %}{{existing.bits|default('Unknown',true)}} bit{% endif %} · {{existing.sample_rate_hz|default('Unknown',true)}} Hz · {{existing.channels|default('Unknown',true)}} channels</td>
 <td>{{delivered.codec|default('Unknown',true)}} · {{delivered.bits|default('Unknown',true)}} bit · {{delivered.sample_rate_hz|default('Unknown',true)}} Hz · {{delivered.channels|default('Unknown',true)}} channels</td>
 <td>{{delivered.decode_status|default('Unknown',true)|replace('_',' ')}}</td>
 <td>{{track.fallback|default(delivered.fallback|default('Unknown',true),true)|replace('_',' ')}}</td>
@@ -65,8 +75,13 @@
 
 {% if job.decision.cleanup_state == 'needs_attention' or (job.decision.cleanup_state == 'pending' and job.decision.state in ['rejected','imported']) %}<form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/cleanup"><input type="hidden" name="csrf" value="{{csrf}}"><button {% if not job.imports_available %}disabled{% endif %}>Retry cleanup</button></form>{% endif %}
 {% else %}
-{% if report.outcome == 'eligible' %}<form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/accept" data-import-action><input type="hidden" name="csrf" value="{{csrf}}"><a href="/plans/{{plan.id}}/downloads/{{job.id}}/review">Review track mapping</a><button {% if not job.imports_available %}disabled{% endif %} class="button-primary">Accept import</button><p data-import-feedback role="status" aria-live="polite"></p><p>Lidarr will replace the matched library tracks. Staged files stay until import is verified.</p></form>{% endif %}
+{% if (report.outcome != 'eligible' or job.retry_of) and report.importable_count %}<form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/accept-partial" data-import-action><input type="hidden" name="csrf" value="{{csrf}}"><a href="/plans/{{plan.id}}/downloads/{{job.id}}/review-partial">Review verified track mapping</a><button class="button-primary" {% if not job.imports_available or job.actions_blocked %}disabled{% endif %}>Import {{report.importable_count}} verified {{'upgrade' if report.importable_count == 1 else 'upgrades'}}</button><p data-import-feedback role="status" aria-live="polite"></p><p>Only these verified tracks will be replaced. Missing or failed tracks keep their existing library files.</p></form>{% endif %}
+{% if report.outcome == 'eligible' and not job.retry_of %}<form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/accept" data-import-action><input type="hidden" name="csrf" value="{{csrf}}"><a href="/plans/{{plan.id}}/downloads/{{job.id}}/review">Review track mapping</a><button {% if not job.imports_available %}disabled{% endif %} class="button-primary">Accept import</button><p data-import-feedback role="status" aria-live="polite"></p><p>Lidarr will replace the matched library tracks. Staged files stay until import is verified.</p></form>{% endif %}
+<form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/keep"><input type="hidden" name="csrf" value="{{csrf}}"><button {% if not job.imports_available %}disabled{% endif %}>Keep staged files for later</button></form>
 <form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/reject"><input type="hidden" name="csrf" value="{{csrf}}"><label>Reason (optional) <input name="reason" maxlength="500"></label><button {% if not job.imports_available %}disabled{% endif %} class="button-danger">Reject import &amp; delete staged files</button><p>Records this result and deletes only this attempt's matching staged files. Earlier preserved copies remain.</p></form>
+{% endif %}
+{% if report.missing_tracks and (not job.decision or job.decision.decision != 'rejected') %}
+<form method="post" action="/plans/{{plan.id}}/downloads/{{job.id}}/retry-missing"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="idempotency_key" value="{{job.retry_key}}"><button {% if job.actions_blocked or not job.retry_supported %}disabled{% endif %}>Retry missing tracks</button><p>Requests only missing tracks from this edition. Existing staged files are kept. Unavailable tracks may still fail.</p></form>
 {% endif %}
 {% endif %}
 </article>

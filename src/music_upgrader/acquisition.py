@@ -90,6 +90,9 @@ class AcquisitionService:
         for job in jobs:
             with self.service.connect() as db:
                 attempt=db.execute('SELECT created_at FROM acquisition_attempts WHERE id=?',(job['attempt_id'],)).fetchone()
+                payload=json.loads(db.execute('SELECT payload_json FROM download_authorizations WHERE id=?',(job['authorization_id'],)).fetchone()[0])
+            job['retry_of'] = payload.get('retry_of')
+            job['retry_track_ids'] = payload.get('track_ids')
             job['attempted_at']=attempt[0] if attempt else None
             job['progress'] = json.loads(job['evidence_json'] or '{}').get('progress')
             job['report'] = json.loads(job['evidence_json']) if job['state'] in ('complete', 'held') and job['evidence_json'] else None
@@ -107,10 +110,23 @@ class AcquisitionService:
                 plan=self.planning.plan(plan_id)
                 album=next(a for a in plan['albums'] if a['album_id']==job['album_id'])
                 with self.service.connect() as db:
-                    saved=self.planning._confirmation(db,job['confirmation_id'],job['run_id'],job['album_id'])
+                    saved=self.planning.job_confirmation(db,job)
                 library=saved['library'];files={f['id']:f for f in library['files']}
                 baselines={(t['disc'],t['number']):files.get(t.get('file_id'),{}) for t in library['tracks']}
                 for track in job['report'].get('tracks',[]):track['baseline']=baselines.get((track.get('disc'),track.get('number')), {})
+                from .track_review import importable_tracks, track_choices
+                with self.service.connect() as db:
+                    imported_ids = {tid for row in db.execute("SELECT d.details_json FROM import_decisions d JOIN download_jobs j ON j.id=d.job_id WHERE j.run_id=? AND j.album_id=? AND d.state='imported'",(plan_id,job['album_id'])) for f in json.loads(row[0]).get('files',[]) for tid in f['trackIds']}
+                if job['decision']:
+                    details=json.loads(job['decision']['details_json'])
+                    if job['decision']['state']=='imported':
+                        imported_ids.update(tid for f in details.get('files',[]) for tid in f['trackIds'])
+                choices = track_choices(saved, job['report'], imported_ids)
+                if job['retry_track_ids']:
+                    choices = [t for t in choices if t['tidal_track_id'] in job['retry_track_ids']]
+                job['report']['track_choices'] = choices
+                job['report']['missing_tracks'] = [t for t in choices if t['state']=='missing']
+                job['report']['importable_count'] = len(importable_tracks(job['report']))
         latest = {job['album_id']: job for job in jobs}
         summary = {'total': len(plan['albums']), 'verified': sum(job['state'] == 'complete' for job in latest.values()),
                    'ready': 0, 'matching': 0, 'needs_choice': 0, 'no_upgrade': 0}
@@ -127,6 +143,90 @@ class AcquisitionService:
                 summary['needs_choice'] += 1
         return {'plan_id': plan_id, 'state': row['state'] if row else 'not_started', 'jobs': jobs,
                 'summary': summary, 'readiness': self.readiness()}
+
+    def retry_missing(self, plan_id, job_id, idempotency_key=None):
+        key = idempotency(idempotency_key)
+        plan = self.planning.plan(plan_id)
+        if plan['lifecycle'] != 'active':
+            raise PlanningError('This plan is no longer active', 409)
+        with self.service.connect() as db:
+            replay=db.execute('SELECT payload_json FROM download_authorizations WHERE request_key=?',(key,)).fetchone() if key else None
+            if replay:
+                if json.loads(replay[0]).get('retry_of') != job_id:
+                    raise PlanningError('Retry request changed',409)
+                return self.status(plan_id)
+        status = self.status(plan_id)
+        parent=next((j for j in status['jobs'] if j['id']==job_id),None)
+        if not parent or parent['state'] not in ('complete','held') or (not (parent.get('report') or {}).get('artifact_id') and not parent['retry_of']):
+            raise PlanningError('A finished verified attempt is required before retrying missing tracks',409)
+        if (parent.get('decision') or {}).get('decision')=='rejected':
+            raise PlanningError('This attempt was rejected; choose an edition again',409)
+        with self.service.connect() as db:
+            saved=self.planning.job_confirmation(db,parent)
+        selected_album=next(a for a in plan['albums'] if a['album_id']==parent['album_id'])
+        if not selected_album['confirmation'] or selected_album['confirmation']['tidal']['id']!=saved['tidal']['id']:
+            raise PlanningError('The selected edition changed; review it before retrying',409)
+        present={(t['disc'],t['number']) for j in status['jobs'] if j['album_id']==parent['album_id']
+                 for t in (j.get('report') or {}).get('tracks',[])}
+        missing=[t for t in saved['tidal']['tracks'] if (t['disc'],t['number']) not in present]
+        if parent['retry_track_ids']:
+            missing=[t for t in missing if t['id'] in parent['retry_track_ids']]
+        if not missing:
+            raise PlanningError('No missing tracks remain to retry',409)
+        if not self.readiness()['ready'] or not hasattr(self.worker,'submit_retry'):
+            raise PlanningError('Track retries are not available from the configured worker',503)
+        library,tidal=self.planning._read_pair(parent['album_id'],saved['tidal']['id'],True)
+        identity=lambda data:[(t['id'],t['disc'],t['number'],t['title'],t.get('version','')) for t in data['tracks']]
+        if identity(tidal)!=identity(saved['tidal']) or self.planning.compare(library,tidal)['requires_review']:
+            raise PlanningError('Edition changed; review it before retrying missing tracks',409)
+        if hasattr(self.worker, '_album_output'):
+            staged=self.worker._album_output(tidal['artist'],tidal['title'],allow_empty=True)
+            staged_positions={(t['disc_number'],t['track_number']) for t in staged['tracks']}
+            if any((t['disc'],t['number']) in staged_positions for t in missing):
+                raise PlanningError('A missing track is already in staging. Keep it and review before downloading again.',409)
+        confirmation=dict(saved,library=library,tidal=tidal)
+        protected=[]
+        from .capture import digest
+        for j in status['jobs']:
+            report=j.get('report') or {}
+            if j['album_id']!=parent['album_id'] or not report.get('artifact_id'):
+                continue
+            manifest=json.loads((self.service.artifact_root/report['artifact_id']/'manifest.json').read_text())
+            root=Path(manifest.get('source_root',''))
+            if not root.is_absolute() or root.is_symlink() or not root.resolve().is_relative_to(Path(self.worker.workspace).resolve()):
+                raise PlanningError('Retry staging location is not proven',409)
+            for entry in manifest['files']:
+                path=root/entry['path']
+                if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+                    raise PlanningError('Unsafe staged file',409)
+                if path.is_file():
+                    if digest(path)!=entry['sha256']:
+                        raise PlanningError('Staged files changed; review before retrying',409)
+                    protected.append({'path':str(path),'sha256':entry['sha256']})
+        payload={'run_id':plan_id,'retry_of':job_id,'track_ids':[t['id'] for t in missing],
+                 'retry_confirmation':confirmation,'protected_files':protected}
+        with self.service.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            replay=db.execute('SELECT payload_json FROM download_authorizations WHERE request_key=?',(key,)).fetchone() if key else None
+            if replay:
+                if json.loads(replay[0]).get('retry_of')!=job_id:
+                    raise PlanningError('Retry request changed',409)
+                return self.status(plan_id)
+            if db.execute("SELECT 1 FROM download_jobs WHERE album_id=? AND state IN('queued','submitting','downloading','verifying','needs_reconciliation')",(parent['album_id'],)).fetchone() or db.execute("SELECT 1 FROM import_decisions d JOIN download_jobs j ON j.id=d.job_id WHERE j.album_id=? AND d.state IN('pending','importing','unknown')",(parent['album_id'],)).fetchone():
+                raise PlanningError('Wait for existing downloads or imports for this album',409)
+            auth=str(uuid.uuid4())
+            db.execute('INSERT INTO download_authorizations VALUES(?,?,?,?,?,?)',(auth,plan_id,key,encode(payload),'queued',now()))
+            db.execute('INSERT INTO download_jobs(id,authorization_id,run_id,album_id,confirmation_id,state) VALUES(?,?,?,?,?,?)',
+                       (str(uuid.uuid4()),auth,plan_id,parent['album_id'],parent['confirmation_id'],'queued'))
+            self.service.event(db,plan_id,'missing_tracks_retry_authorized',{'job_id':job_id,'track_ids':payload['track_ids']})
+        return self.status(plan_id)
+
+    def _observe_job(self, job):
+        with self.service.connect() as db:
+            payload=json.loads(db.execute('SELECT payload_json FROM download_authorizations WHERE id=?',(job['authorization_id'],)).fetchone()[0])
+        if payload.get('retry_of'):
+            return self.worker.observe_retry(job['worker_job_id'] or job['attempt_id'],payload['retry_confirmation'],payload['track_ids'])
+        return self.worker.observe(job['worker_job_id'] or job['attempt_id'])
 
     def start(self, plan_id, idempotency_key=None, retry_rejected=False):
         if type(retry_rejected) is not bool:
@@ -148,6 +248,8 @@ class AcquisitionService:
             replay = db.execute('SELECT * FROM download_authorizations WHERE request_key=?', (key,)).fetchone() if key else None
             if replay:
                 original = json.loads(replay['payload_json'])
+                if original.get('retry_of'):
+                    raise PlanningError('This request key belongs to a missing-track retry',409)
                 current = [a['confirmation']['id'] for a in plan['albums'] if a['confirmation'] and (not a['confirmation_stale']) and (a['confirmation']['id'] in original['confirmations'])]
                 if original['run_id'] != plan_id or original['confirmations'] != current or original['test_run'] != plan['test_run'] or original.get('retry_rejected',False) != retry_rejected:
                     raise PlanningError('Download request changed', 409)
@@ -169,6 +271,8 @@ class AcquisitionService:
             replay = db.execute('SELECT * FROM download_authorizations WHERE request_key=?', (key,)).fetchone() if key else None
             if replay:
                 original = json.loads(replay['payload_json'])
+                if original.get('retry_of'):
+                    raise PlanningError('This request key belongs to a missing-track retry',409)
                 current = [a['confirmation']['id'] for a in plan['albums'] if a['confirmation'] and (not a['confirmation_stale']) and (a['confirmation']['id'] in original['confirmations'])]
                 if original['run_id'] != plan_id or original['confirmations'] != current or original['test_run'] != plan['test_run'] or original.get('retry_rejected',False) != retry_rejected:
                     raise PlanningError('Download request changed', 409)
@@ -229,17 +333,23 @@ class AcquisitionService:
         try:
             plan = self.planning.plan(job['run_id'])
             album = next((a for a in plan['albums'] if a['album_id'] == job['album_id']))
-            if album['confirmation_stale'] or album['confirmation']['id'] != job['confirmation_id']:
+            with self.service.connect() as db:
+                payload=json.loads(db.execute('SELECT payload_json FROM download_authorizations WHERE id=?',(job['authorization_id'],)).fetchone()[0])
+                confirmation=self.planning.job_confirmation(db,job)
+            if not payload.get('retry_of') and (album['confirmation_stale'] or album['confirmation']['id'] != job['confirmation_id']):
                 raise ValueError('Stale confirmation')
-            fresh_library, fresh_tidal = self.planning._read_pair(job['album_id'], album['confirmation']['tidal']['id'], refresh=True)
-            if content_hash(fresh_library) != content_hash(album['confirmation']['library']) or content_hash(fresh_tidal) != content_hash(album['confirmation']['tidal']):
+            fresh_library, fresh_tidal = self.planning._read_pair(job['album_id'], confirmation['tidal']['id'], refresh=True)
+            if content_hash(fresh_library) != content_hash(confirmation['library']) or content_hash(fresh_tidal) != content_hash(confirmation['tidal']):
                 raise ValueError('Source evidence changed')
             if lossless_availability(fresh_tidal) == 'unavailable':
                 raise ValueError('Lossless unavailable for this edition')
             with self.service.connect() as db:
                 db.execute('INSERT INTO download_operation_intents VALUES(?,?,?,?,?,?)', (str(uuid.uuid4()), job['id'], attempt, 'submit', 'prepared', now()))
             submitted = True
-            result = self.worker.submit({'confirmation': album['confirmation'], 'tidal_album_id': album['confirmation']['tidal']['id'], 'attempt_id': attempt, 'run_id': job['run_id'], 'album_id': job['album_id'], 'confirmation_id': job['confirmation_id'], 'quality': 'MAX', 'channels': 2, 'allow_atmos': False})
+            submission={'confirmation':confirmation,'tidal_album_id':confirmation['tidal']['id'],'attempt_id':attempt,'run_id':job['run_id'],'album_id':job['album_id'],'confirmation_id':job['confirmation_id'],'quality':'MAX','channels':2,'allow_atmos':False}
+            if payload.get('retry_of'):
+                submission['track_ids']=payload['track_ids']
+            result = self.worker.submit_retry(submission) if payload.get('retry_of') else self.worker.submit(submission)
             if not isinstance(result.get('id'), str) or not result['id']:
                 raise ValueError('Missing worker identity')
             with self.service.connect() as db:
@@ -259,7 +369,7 @@ class AcquisitionService:
             jobs = db.execute("SELECT * FROM download_jobs WHERE run_id=? AND attempt_id IS NOT NULL AND state IN('downloading','needs_reconciliation')", (plan_id,)).fetchall()
         for job in jobs:
             try:
-                observation = self.worker.observe(job['worker_job_id'] or job['attempt_id'])
+                observation = self._observe_job(job)
             except Exception:
                 continue
             with self.service.connect() as db:
@@ -284,7 +394,7 @@ class AcquisitionService:
         if job is None:
             return
         try:
-            observation = self.worker.observe(job['worker_job_id'])
+            observation = self._observe_job(job)
             if observation.get('state') == 'running':
                 evidence = json.loads(job['evidence_json'] or '{}')
                 evidence['progress'] = observation.get('progress')
@@ -317,10 +427,17 @@ class AcquisitionService:
                 return
             plan = self.planning.plan(job['run_id'])
             album = next((a for a in plan['albums'] if a['album_id'] == job['album_id']))
-            confirmation = album['confirmation']
-            if confirmation['id'] != job['confirmation_id'] or album['confirmation_stale']:
+            with self.service.connect() as db:
+                payload=json.loads(db.execute('SELECT payload_json FROM download_authorizations WHERE id=?',(job['authorization_id'],)).fetchone()[0])
+                confirmation=self.planning.job_confirmation(db,job)
+            if not payload.get('retry_of') and (confirmation['id'] != job['confirmation_id'] or album['confirmation_stale']):
                 raise ValueError('Confirmation changed')
-            expected = {str(t['id']): t for t in confirmation['tidal']['tracks']}
+            from .capture import digest
+            for entry in payload.get('protected_files',[]):
+                path=Path(entry['path'])
+                if not path.is_file() or path.is_symlink() or digest(path)!=entry['sha256']:
+                    raise ValueError('Retained staged files changed during retry')
+            expected = {str(t['id']): t for t in confirmation['tidal']['tracks'] if not payload.get('track_ids') or t['id'] in payload['track_ids']}
             entries = observation.get('tracks', [])
             mapping = {}
             for entry in entries:
@@ -361,7 +478,7 @@ class AcquisitionService:
                 tracks.append(track_report)
             coverage_complete = set(mapping.values()) == set(expected)
             report = evaluate_album(tracks, complete=coverage_complete)
-            report.update(simulation=False, requested_quality='MAX', requested_channels=2, catalog_quality=confirmation['tidal'].get('catalog_quality'), artifact_id=artifact['manifest']['artifact_id'])
+            report.update(observed_paths=list(mapping), simulation=False, requested_quality='MAX', requested_channels=2, catalog_quality=confirmation['tidal'].get('catalog_quality'), artifact_id=artifact['manifest']['artifact_id'])
             if observation['state'] == 'failed':
                 report['outcome'] = 'review_required'
                 report.setdefault('reasons', []).append('worker_reported_failure')
@@ -406,7 +523,10 @@ def _serialized(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
         with self._lock:
-            return method(self, *args, **kwargs)
+            from contextlib import nullcontext
+            gate = getattr(getattr(self, 'imports', None), '_lock', None) if method.__name__ == 'retry_missing' else None
+            with gate if gate is not None else nullcontext():
+                return method(self, *args, **kwargs)
     return wrapped
-for _name in ('step', 'poll', 'reconcile'):
+for _name in ('step', 'poll', 'reconcile', 'retry_missing'):
     setattr(AcquisitionService, _name, _serialized(getattr(AcquisitionService, _name)))

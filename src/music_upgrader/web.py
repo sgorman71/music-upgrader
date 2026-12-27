@@ -511,7 +511,13 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
             job['existing_quality'] = quality_summary(tracks, 'baseline')
             job['downloaded_quality'] = quality_summary(tracks, 'delivered')
             job['imports_available'] = imports is not None
+            job['retry_key'] = secrets.token_urlsafe(24)
         downloads['imports_active'] = any((job.get('decision') or {}).get('state') in ('pending', 'importing') for job in downloads['jobs'])
+        for job in downloads['jobs']:
+            job['actions_blocked'] = any(other['album_id'] == job['album_id'] and
+                (other['state'] in ('queued','submitting','downloading','verifying','needs_reconciliation') or
+                 (other.get('decision') or {}).get('state') in ('pending','importing','unknown')) for other in downloads['jobs'])
+            job['retry_supported'] = hasattr(getattr(acquisition, 'worker', None), 'submit_retry')
         plan = planning.plan(plan_id)
         for album in plan['albums']:
             library = (album.get('confirmation') or album.get('match') or {}).get('library', {})
@@ -566,46 +572,55 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
             session().pop('draft_id', None)
         return redirect('/plans')
 
-    def import_action(plan_id, job_id, action, reason='', mapping=None, review_token=None):
+    def import_action(plan_id, job_id, action, reason='', mapping=None, review_token=None, request_key=None):
         if imports is None:
             raise PlanningError('Import actions are not configured', 503)
         with service.connect() as db:
             job = db.execute('SELECT run_id FROM download_jobs WHERE id=?', (job_id,)).fetchone()
         if not job or job['run_id'] != plan_id:
             raise PlanningError('Download does not belong to this plan', 404)
-        if action not in ('accept', 'reject', 'cleanup', 'status', 'review', 'accept-reviewed'):
+        if action == 'retry-missing':
+            return acquisition.retry_missing(plan_id, job_id, request_key)
+        if action == 'review-partial':
+            return imports.review(job_id, partial=True)
+        if action not in ('accept', 'accept-partial', 'reject', 'keep', 'cleanup', 'status', 'review', 'accept-reviewed', 'accept-reviewed-partial'):
             raise PlanningError('Unknown import action', 404)
-        if action == 'accept-reviewed':
+        if action in ('accept-reviewed', 'accept-reviewed-partial'):
             if mapping is None:
                 raise PlanningError('Reviewed mapping is required')
-            return imports.accept(job_id, mapping=mapping, review_token=review_token)
+            return imports.accept(job_id, mapping=mapping, review_token=review_token, partial=action.endswith('-partial'))
+        if action == 'accept-partial':
+            return imports.accept(job_id, partial=True)
         if action == 'reject':
             return imports.reject(job_id, reason)
         return getattr(imports, action)(job_id)
 
     @app.get('/plans/<plan_id>/downloads/<job_id>/review')
+    @app.get('/plans/<plan_id>/downloads/<job_id>/review-partial')
     @protected
     def import_review_page(plan_id, job_id):
-        return page('import-review.html', review=import_action(plan_id, job_id, 'review'))
+        return page('import-review.html', review=import_action(plan_id, job_id, 'review-partial' if request.path.endswith('review-partial') else 'review'))
 
     @app.post('/plans/<plan_id>/downloads/<job_id>/<action>')
     @protected
     def import_form(plan_id, job_id, action):
         from .imports import ImportReviewRequired
         mapping = None
-        if action == 'accept-reviewed':
+        partial = action.endswith('-partial')
+        review_action = 'review-partial' if partial else 'review'
+        if action in ('accept-reviewed', 'accept-reviewed-partial'):
             paths, ids = request.form.getlist('path'), request.form.getlist('track_id')
             if len(paths) != len(ids) or not all(value.isdecimal() for value in ids):
-                return page('import-review.html', review=import_action(plan_id, job_id, 'review'), review_error='Choose a library track for every staged file.'), 400
+                return page('import-review.html', review=import_action(plan_id, job_id, review_action), review_error='Choose a library track for every staged file.'), 400
             mapping = [dict(path=path, track_id=int(identifier)) for path, identifier in zip(paths, ids)]
         try:
-            import_action(plan_id, job_id, action, request.form.get('reason', ''), mapping, request.form.get('review_token'))
+            import_action(plan_id, job_id, action, request.form.get('reason', ''), mapping, request.form.get('review_token'), request.form.get('idempotency_key'))
         except ImportReviewRequired:
-            return redirect('/plans/' + plan_id + '/downloads/' + job_id + '/review')
+            return redirect('/plans/' + plan_id + '/downloads/' + job_id + '/' + review_action)
         except PlanningError as error:
-            if action != 'accept-reviewed':
+            if action not in ('accept-reviewed', 'accept-reviewed-partial'):
                 raise
-            return page('import-review.html', review=import_action(plan_id, job_id, 'review'), review_error=str(error)), error.status_code
+            return page('import-review.html', review=import_action(plan_id, job_id, review_action), review_error=str(error)), error.status_code
         return redirect('/plans/' + plan_id)
 
     @app.route('/api/v1/plans/<plan_id>/downloads/<job_id>/<action>', methods=['GET', 'POST'])
@@ -613,14 +628,14 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
     def import_api(plan_id, job_id, action):
         from .imports import ImportReviewRequired
         if request.method == 'GET':
-            if action not in ('status', 'review'):
+            if action not in ('status', 'review', 'review-partial'):
                 raise PlanningError('Use POST for import decisions', 405)
             return jsonify(import_action(plan_id, job_id, action))
         data = payload(['reason', 'mapping', 'review_token'])
         try:
-            return jsonify(import_action(plan_id, job_id, action, data.get('reason', ''), data.get('mapping'), data.get('review_token')))
+            return jsonify(import_action(plan_id, job_id, action, data.get('reason', ''), data.get('mapping'), data.get('review_token'), request.headers.get('Idempotency-Key')))
         except ImportReviewRequired as error:
-            return jsonify(error=str(error), review_url='/api/v1/plans/' + plan_id + '/downloads/' + job_id + '/review'), 409
+            return jsonify(error=str(error), review_url='/api/v1/plans/' + plan_id + '/downloads/' + job_id + ('/review-partial' if action.endswith('-partial') else '/review')), 409
 
     @app.route('/plans/<plan_id>/albums/<int:album_id>/tidal-request', methods=['GET', 'POST'])
     @protected

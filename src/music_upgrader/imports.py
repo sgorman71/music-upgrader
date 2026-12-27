@@ -28,7 +28,10 @@ class ImportService:
         if not row:
             return None
         result = dict(row)
-        result['cleanup'] = json.loads(result['details_json']).get('cleanup', {})
+        details = json.loads(result['details_json'])
+        result['cleanup'] = details.get('cleanup', {})
+        result['partial'] = details.get('partial', False)
+        result['imported_track_ids'] = [tid for f in details.get('files', []) for tid in f['trackIds']] if row['state'] == 'imported' else []
         return result
 
     def evidence(self, job_id):
@@ -45,7 +48,40 @@ class ImportService:
         if root.is_symlink() or not root.resolve().is_relative_to(self.staging):
             raise PlanningError('Staging path unavailable', 409)
         entries = [e for e in manifest['files'] if Path(e['path']).suffix.lower() in ('.flac', '.wav', '.m4a', '.mp3', '.ogg', '.opus', '.aiff')]
+        if 'observed_paths' in report:
+            entries = [e for e in entries if e['path'] in report['observed_paths']]
         return (job, report, root, entries)
+
+    def selected_evidence(self, job_id, partial=False):
+        job, report, root, entries = self.evidence(job_id)
+        if partial:
+            from .track_review import importable_tracks
+            tracks = importable_tracks(report)
+            paths = [t['relative_path'] for t in tracks]
+            positions = [(t.get('disc'), t.get('number')) for t in tracks]
+            if not tracks or len(set(paths)) != len(paths) or len(set(positions)) != len(positions):
+                raise PlanningError('No uniquely mapped verified upgrades are available', 409)
+            entries = [e for e in entries if e['path'] in paths]
+            if len(entries) != len(tracks):
+                raise PlanningError('Verified files are missing from the saved manifest', 409)
+            report = dict(report, tracks=tracks, outcome='eligible')
+        return job, report, root, entries
+
+    def _busy(self, db, album_id):
+        return (db.execute("SELECT 1 FROM import_decisions d JOIN download_jobs j ON j.id=d.job_id WHERE j.album_id=? AND d.state IN('pending','importing','unknown')", (album_id,)).fetchone()
+                or db.execute("SELECT 1 FROM download_jobs WHERE album_id=? AND state IN('queued','submitting','downloading','verifying','needs_reconciliation')", (album_id,)).fetchone())
+
+    def keep(self, job_id):
+        job, report, root, entries = self.evidence(job_id)
+        if self.status(job_id):
+            raise PlanningError('This attempt already has an import decision', 409)
+        if not report.get('kept_at'):
+            report['kept_at'] = now()
+            from .planning import encode
+            with self.service.connect() as db:
+                db.execute('UPDATE download_jobs SET evidence_json=? WHERE id=?', (encode(report), job_id))
+                self.service.event(db, job['run_id'], 'staged_files_kept', {'job_id': job_id})
+        return {'job_id': job_id, 'kept_at': report['kept_at']}
 
     def matches(self, root, entry):
         path = root / entry['path']
@@ -62,7 +98,7 @@ class ImportService:
         job, report, root, entries = self.evidence(job_id)
         from .rejections import fingerprint
         with self.service.connect() as db:
-            confirmation = self.planning._confirmation(db, job['confirmation_id'], job['run_id'], job['album_id'])
+            confirmation = self.planning.job_confirmation(db, job)
             rejection_details = json.dumps({'rejection_fingerprint': fingerprint(confirmation['tidal'])})
             db.execute('INSERT INTO import_decisions(job_id,decision,reason,decided_at,state,cleanup_state,details_json) VALUES(?,?,?,?,?,?,?)', (job_id, 'rejected', reason, now(), 'rejected', 'pending', rejection_details))
         return self.cleanup(job_id)
@@ -73,11 +109,13 @@ class ImportService:
             raise PlanningError('Cleanup not authorized', 409)
         job, report, root, entries = self.evidence(job_id)
         details = json.loads(decision['details_json'])
+        if decision['state'] == 'imported' and details.get('partial'):
+            entries = [e for e in entries if e['path'] in details['imported_paths']]
         previous = details.get('cleanup', {})
         remaining = []
         fingerprints = details.get('audio_fingerprints', {})
         with self.service.connect() as db:
-            busy = db.execute("SELECT 1 FROM import_decisions d JOIN download_jobs j ON j.id=d.job_id WHERE j.album_id=? AND d.state IN('pending','importing','unknown')", (job['album_id'],)).fetchone()
+            busy = self._busy(db, job['album_id'])
         if busy:
             remaining.append({'path': '', 'reason': 'Another import for this album is still active.', 'retryable': True})
         else:
@@ -108,16 +146,19 @@ class ImportService:
                        ('needs_attention' if remaining else 'complete', json.dumps(details), job_id))
         return self.status(job_id)
 
-    def review(self, job_id):
+    def review(self, job_id, partial=False):
         if self.client is None:
             raise PlanningError('Lidarr import connection is unavailable', 503)
-        job, report, root, entries = self.evidence(job_id)
+        job, report, root, entries = self.selected_evidence(job_id, partial)
         from .planning import content_hash
         with self.service.connect() as db:
-            confirmation = self.planning._confirmation(db, job['confirmation_id'], job['run_id'], job['album_id'])
+            confirmation = self.planning.job_confirmation(db, job)
+            busy = self._busy(db, job['album_id'])
         fresh = self.planning._source().library_snapshot(job['album_id'], refresh=True)
-        result = self._mapping_review(job, report, root, entries, fresh)
+        result = self._mapping_review(job, report, root, entries, fresh, partial)
         blockers = []
+        if busy:
+            blockers.append('Wait for active downloads or imports for this album to finish.')
         if any(not row['import_file']['quality'] for row in result['rows']):
             blockers.append('Lidarr has not identified every staged file. Open Lidarr to correct its identification, then refresh this page.')
         if self.status(job_id):
@@ -126,10 +167,10 @@ class ImportService:
             blockers.append('Library changed since verification. Review the edition and verify again before importing.')
         if report.get('outcome') != 'eligible' or not entries or not all(self.matches(root, entry) for entry in entries):
             blockers.append('The verified eligible staged files are no longer all available and unchanged.')
-        if len(entries) != len(fresh['tracks']) or len(entries) != len(report['tracks']):
+        if (not partial and len(entries) != len(fresh['tracks'])) or len(entries) != len(report['tracks']):
             blockers.append('File and library track counts differ. Correct the edition in Lidarr before continuing.')
         result.update(job_id=job_id, plan_id=job['run_id'], artist=fresh['artist'], title=fresh['title'],
-                      blockers=blockers, lidarr_url=getattr(self.client, 'origin', None))
+                      blockers=blockers, partial=partial, lidarr_url=getattr(self.client, 'origin', None))
         result['can_review'] = result['can_review'] and not blockers
         # Internal submission data is regenerated on acceptance, never trusted from the browser.
         result.pop('automatic_files')
@@ -137,12 +178,17 @@ class ImportService:
             row.pop('import_file')
         return result
 
-    def _mapping_review(self, job, report, root, entries, fresh):
+    def _mapping_review(self, job, report, root, entries, fresh, partial=False):
         from .planning import content_hash
         folder = str(self.lidarr_staging / root.resolve().relative_to(self.staging))
         discovered = self.client.discover(folder)
         paths = sorted(str(self.lidarr_staging / (root / e['path']).resolve().relative_to(self.staging)) for e in entries)
         tracks = fresh['tracks']
+        if partial:
+            positions = {(t['disc'], t['number']) for t in report['tracks']}
+            tracks = [t for t in tracks if (t['disc'], t['number']) in positions]
+            if len(tracks) != len(report['tracks']):
+                raise PlanningError('Verified tracks do not match the current library release', 409)
         expected = {track['id'] for track in tracks}
         rows, automatic, issues = [], [], []
         for path in paths:
@@ -152,7 +198,7 @@ class ImportService:
             imported = dict(path=path, artistId=(item.get('artist') or {}).get('id'), albumId=job['album_id'],
                             albumReleaseId=item.get('albumReleaseId'), trackIds=ids, quality=item.get('quality'),
                             releaseGroup=item.get('releaseGroup', ''), indexerFlags=item.get('indexerFlags', 0),
-                            disableReleaseSwitching=False)
+                            disableReleaseSwitching=partial)
             problems = []
             if not item or not item.get('quality'):
                 problems.append('Lidarr did not identify this staged file.')
@@ -173,7 +219,7 @@ class ImportService:
                     can_review=bool(rows and len(rows) == len(tracks) == len(report['tracks']) and (fresh.get('tracked_release') or {}).get('id') and
                                     all(row['import_file']['quality'] for row in rows)))
 
-    def accept(self, job_id, mapping=None, review_token=None):
+    def accept(self, job_id, mapping=None, review_token=None, partial=False):
         if self.client is None:
             raise PlanningError('Lidarr import connection is unavailable', 503)
         old = self.status(job_id)
@@ -181,20 +227,20 @@ class ImportService:
             if old['decision'] != 'accepted':
                 raise PlanningError('Attempt already rejected', 409)
             return old
-        job, report, root, entries = self.evidence(job_id)
+        job, report, root, entries = self.selected_evidence(job_id, partial)
         with self.service.connect() as db:
-            busy = db.execute("SELECT 1 FROM import_decisions d JOIN download_jobs j ON j.id=d.job_id WHERE j.album_id=? AND d.state IN('pending','importing','unknown')", (job['album_id'],)).fetchone()
+            busy = self._busy(db, job['album_id'])
         if busy:
             raise PlanningError('This album already has an active or uncertain import', 409)
         if report.get('outcome') != 'eligible' or not entries or (not all((self.matches(root, e) for e in entries))):
             raise PlanningError('Verified eligible files required', 409)
         from .planning import content_hash, encode
         with self.service.connect() as db:
-            confirmation=self.planning._confirmation(db,job['confirmation_id'],job['run_id'],job['album_id'])
+            confirmation=self.planning.job_confirmation(db,job)
         fresh = self.planning._source().library_snapshot(job['album_id'], refresh=True)
         if content_hash(fresh) != content_hash(confirmation['library']):
             raise PlanningError('Library changed since verification', 409)
-        review = self._mapping_review(job, report, root, entries, fresh)
+        review = self._mapping_review(job, report, root, entries, fresh, partial)
         if mapping is None:
             if review['issues']:
                 raise ImportReviewRequired('; '.join(review['issues']))
@@ -211,17 +257,27 @@ class ImportService:
                 if item['path'] in assignments:
                     raise PlanningError('Each staged file must appear once', 409)
                 assignments[item['path']] = item['track_id']
-            expected = {track['id'] for track in fresh['tracks']}
+            expected = {track['id'] for track in review['tracks']}
             if set(assignments) != {row['path'] for row in review['rows']} or set(assignments.values()) != expected or len(assignments) != len(expected):
-                raise PlanningError('Assign each library track exactly once; partial imports are not supported', 409)
+                raise PlanningError('Assign each selected library track exactly once', 409)
             if not review['can_review']:
                 raise PlanningError('Refresh Lidarr identification before importing these files', 409)
             release = fresh.get('tracked_release') or {}
             files = [dict(row['import_file'], artistId=fresh['artist_id'], albumId=job['album_id'],
                           albumReleaseId=release['id'], trackIds=[assignments[row['path']]],
                           disableReleaseSwitching=True) for row in review['rows']]
+        details = {'files': files, 'partial': partial, 'imported_paths': [e['path'] for e in entries],
+                   'track_reports': report['tracks'],
+                   'untouched_track_files': {str(t['id']): t.get('file_id') for t in fresh['tracks'] if t['id'] not in {tid for f in files for tid in f['trackIds']}},
+                   'audio_fingerprints': {entry['path']: audio_fingerprint(root / entry['path']) for entry in entries if Path(entry['path']).suffix.lower() == '.flac'}}
+        by_path = {str(self.lidarr_staging / (root / t['relative_path']).resolve().relative_to(self.staging)): t['delivered']
+                   for t in report['tracks'] if t.get('relative_path')}
+        details['expected_by_track'] = {str(tid): by_path[f['path']] for f in files for tid in f['trackIds'] if f['path'] in by_path}
         with self.service.connect() as db:
-            db.execute('INSERT INTO import_decisions(job_id,decision,reason,decided_at,state,cleanup_state,details_json) VALUES(?,?,?,?,?,?,?)', (job_id, 'accepted', '', now(), 'pending', 'retained', encode({'files': files, 'audio_fingerprints': {entry['path']: audio_fingerprint(root / entry['path']) for entry in entries if Path(entry['path']).suffix.lower() == '.flac'}})))
+            db.execute('BEGIN IMMEDIATE')
+            if self._busy(db, job['album_id']):
+                raise PlanningError('Wait for active downloads or imports for this album', 409)
+            db.execute('INSERT INTO import_decisions(job_id,decision,reason,decided_at,state,cleanup_state,details_json) VALUES(?,?,?,?,?,?,?)', (job_id, 'accepted', '', now(), 'pending', 'retained', encode(details)))
         try:
             command = self.client.submit(files)
             with self.service.connect() as db:
@@ -242,13 +298,24 @@ class ImportService:
                 job, report, root, entries = self.evidence(row['job_id'])
                 state = 'failed'
                 if command['status'] == 'completed':
-                    files = self.client.files(job['album_id'])
-                    expected = sorted(((str(t['delivered']['bits']) + 'bit', str(t['delivered']['sample_rate_hz'] / 1000).rstrip('0').rstrip('.') + 'kHz', t['delivered']['channels'], str(t['delivered'].get('codec', '')).casefold()) for t in report['tracks']))
+                    details = json.loads(row['details_json'])
+                    expected_tracks = {tid for f in details['files'] for tid in f['trackIds']}
+                    track_files = {t['id']: t.get('trackFileId') for t in self.client.tracks(job['album_id'])}
+                    inventory = self.client.files(job['album_id'])
+                    files = [f for f in inventory if f['id'] in {track_files.get(tid) for tid in expected_tracks}] if details.get('partial') else inventory
+                    selected_reports = details.get('track_reports', report['tracks'])
+                    expected = sorted(((str(t['delivered']['bits']) + 'bit', str(t['delivered']['sample_rate_hz'] / 1000).rstrip('0').rstrip('.') + 'kHz', t['delivered']['channels'], str(t['delivered'].get('codec', '')).casefold()) for t in selected_reports))
                     actual = sorted(((str((f.get('mediaInfo') or {}).get('audioBits') or ''), str((f.get('mediaInfo') or {}).get('audioSampleRate') or '').replace(' ', ''), (f.get('mediaInfo') or {}).get('audioChannels', 0), str((f.get('mediaInfo') or {}).get('audioCodec') or '').casefold()) for f in files))
                     imported_ids={f['id'] for f in files}
                     expected_tracks={t for f in json.loads(row['details_json'])['files'] for t in f['trackIds']}
                     matched_tracks={t['id'] for t in self.client.tracks(job['album_id']) if t.get('trackFileId') in imported_ids}
-                    if matched_tracks == expected_tracks and actual == expected and all((not f['path'].startswith(str(self.lidarr_staging)) for f in files)):
+                    untouched = all(track_files.get(int(tid)) == file_id for tid, file_id in details.get('untouched_track_files', {}).items()) if details.get('partial') else True
+                    per_track = True
+                    for tid, delivered in details.get('expected_by_track', {}).items():
+                        matches = [f for f in files if f['id'] == track_files.get(int(tid))]
+                        info = (matches[0].get('mediaInfo') or {}) if len(matches) == 1 else {}
+                        per_track = per_track and (str(info.get('audioBits')),str(info.get('audioSampleRate')).replace(' ',''),info.get('audioChannels'),str(info.get('audioCodec')).casefold()) == (str(delivered['bits'])+'bit',str(delivered['sample_rate_hz']/1000).rstrip('0').rstrip('.')+'kHz',delivered['channels'],str(delivered['codec']).casefold())
+                    if per_track and untouched and matched_tracks == expected_tracks and actual == expected and all((not f['path'].startswith(str(self.lidarr_staging)) for f in files)):
                         state = 'imported'
                 with self.service.connect() as db:
                     db.execute('UPDATE import_decisions SET state=?,cleanup_state=? WHERE job_id=?', (state, 'pending' if state == 'imported' else 'retained', row['job_id']))
@@ -310,5 +377,5 @@ def serialized(method):
         with self._lock:
             return method(self, *args, **kwargs)
     return invoke
-for method_name in ('accept', 'reject', 'cleanup', 'poll', 'review'):
+for method_name in ('accept', 'reject', 'cleanup', 'poll', 'review', 'keep'):
     setattr(ImportService, method_name, serialized(getattr(ImportService, method_name)))

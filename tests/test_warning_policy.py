@@ -134,7 +134,7 @@ class WarningPolicyTests(unittest.TestCase):
         html = client.get(prefix + '/albums/1/editions/11', headers=headers).text
         for label in ('Warnings — do not block downloads', 'Track 1/2 — Track 2:',
                       'Explicit: Yes', 'Explicit: No', 'Streaming availability: Unavailable',
-                      'Lossy (bit depth not applicable)', 'Complete-album and audio verification'):
+                      'Lossy (bit depth not applicable)', 'Every imported track must pass audio verification'):
             self.assertIn(label, html)
         self.assertNotIn('Unknown bit', html)
         html = client.get(prefix, headers=headers).text
@@ -197,6 +197,8 @@ class WarningPolicyTests(unittest.TestCase):
                         imports.accept(job['id'])
                     if scenario == 'incomplete':
                         self.assertIn('coverage_incomplete', report['reasons'])
+                        selected = imports.selected_evidence(job['id'], partial=True)
+                        self.assertEqual(len(selected[3]), 11)
                     else:
                         reason = 'decode_not_complete' if scenario == 'corrupt' else 'stereo_not_proven'
                         self.assertTrue(any(reason in track['reasons'] for track in report['tracks']))

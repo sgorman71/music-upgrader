@@ -224,6 +224,11 @@ class PlanningService:
         comparison = self.compare(library, tidal)
         return {k: row[k] for k in ('id', 'revision', 'edition_intent', 'decision', 'reason', 'created_at', 'source')} | {'library': library, 'tidal': tidal, **{k: comparison[k] for k in ('issues', 'blockers', 'warnings')}}
 
+    def job_confirmation(self, db, job):
+        payload = json.loads(db.execute('SELECT payload_json FROM download_authorizations WHERE id=?',
+                                        (job['authorization_id'],)).fetchone()[0])
+        return payload.get('retry_confirmation') or self._confirmation(db, job['confirmation_id'], job['run_id'], job['album_id'])
+
     def plan(self, identifier):
         with self.service.connect() as db:
             row = db.execute("SELECT * FROM runs WHERE id=? AND mode='metadata_only'", (identifier,)).fetchone()

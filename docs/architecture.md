@@ -32,7 +32,7 @@ The coordinator has three polling threads in one process: download/import pollin
 ## Quality policy
 
 - Request MAX stereo and exclude Atmos; measure actual files and full decoding afterward.
-- Lossy to lossless can qualify when edition requirements are met.
+- Lossy to lossless can qualify when edition requirements are met. Independently verified tracks may be explicitly imported as a partial upgrade; missing or failed tracks retain their existing library files.
 - A lossless resolution increase qualifies only when neither bit depth nor sample rate decreases. Other combinations require review.
 - Catalog labels and Lidarr-reported baseline properties are not independent proof of delivered audio quality or mastering provenance.
 - Automatic matching checks identity/version, complete track positions/titles/versions and stereo/no-Atmos evidence. Explicit/clean differences and catalog streaming-availability flags are retained as warnings. Duration differences are informational. Ambiguity requires intervention. Existing MP3/AAC files do not need reported bit depth; delivered lossless audio still requires measured resolution and full decoding.
@@ -51,7 +51,7 @@ Verified results wait for an explicit owner decision. Accepted imports are recor
 
 Measure each delivered attempt; preserve uncertain imports for review. Catalog region, edition availability and Tidarr authentication can affect delivered quality.
 
-Import mapping review reads Lidarr identification and the current library release without submitting a command. Explicit reviewed acceptance requires complete one-to-one file/track coverage, the current review token, unchanged verification evidence and library baseline. It targets the current release with release switching disabled. UI password changes save an owner-only hash beside the database; the read-only bootstrap remains the fallback when no override exists.
+Import mapping review reads Lidarr identification and the current library release without submitting a command. Explicit reviewed acceptance requires one-to-one coverage for every selected verified file and its selected library track, the current review token, unchanged verification evidence and library baseline. Partial imports and reviewed mappings target the current release with release switching disabled. Partial post-import verification checks only submitted track IDs/qualities while checking unselected library file associations are unchanged. Cleanup is limited to confirmed imported paths. Missing-track retries are separate durable jobs with target IDs, parent lineage and refreshed baselines in authorization JSON; prior staged-file hashes guard against unintended writes. UI password changes save an owner-only hash beside the database; the read-only bootstrap remains the fallback when no override exists.
 
 Library enumeration uses one bulk Lidarr inventory refresh every five minutes. Reconciliation adds new available albums to the selected scan and marks removed albums unavailable while retaining their evidence. The full library total is separate from finished metadata attempts, queued work and exclusions.
 

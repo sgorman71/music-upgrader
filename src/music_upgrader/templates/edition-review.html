@@ -12,6 +12,13 @@
 <p>Library release date: {{preview.library.release_date or 'Unknown'}} · Tidal release date: {{preview.tidal.release_date or 'Unknown'}} · Version: {{preview.tidal.version or 'Not specified'}} · Explicit: {{preview.tidal.explicit|default(none)|yes_no}}</p>
 {% if preview.tidal.catalog_quality not in ['HIGH','LOW','LOSSLESS','HI_RES_LOSSLESS'] %}<p>Lossless availability unknown.</p>{% endif %}
 <p>Catalog quality: {{preview.tidal.catalog_quality or 'Unknown'}} · Modes: {{preview.tidal.audio_modes|join(', ')}} · Country: {{preview.tidal.country}}</p>
+{% if 'Lossless unavailable for this edition' in preview.comparison.issues %}
+<section role="alert"><h3>No Tidal Lossless Version Available for This Edition</h3>
+<p>Tidal lists this edition or one of its tracks as lossy audio (HIGH or LOW). This app currently requires lossless audio, so you cannot approve this edition. Choose another edition to look for a lossless version.</p></section>
+{% endif %}
+{% if 'Library and Tidal artist labels differ.' in preview.comparison.issues %}
+<p role="alert">Artist names differ. Your library: <strong>{{preview.library.artist}}</strong>. Tidal: <strong>{{preview.tidal.artist}}</strong>. This difference also needs resolution before approval.</p>
+{% endif %}
 <p>Library observation: {{preview.library.observed_at|utc_time}} · Tidal observation: {{preview.tidal.observed_at|utc_time}}</p>
 <a href="?refresh=true">Refresh comparison</a>
 <h3>Lidarr-reported file properties</h3>
@@ -22,11 +29,13 @@
 </ul>
 <p>Future request policy: MAX stereo, no Atmos. No acquisition will start.</p>
 {% for issue in preview.comparison.blockers|default(preview.comparison.issues) %}
+{% if issue not in ['Lossless unavailable for this edition', 'Library and Tidal artist labels differ.'] %}
 <p role="status">{{issue}}</p>
+{% endif %}
 {% endfor %}
 {% if preview.comparison.warnings %}
 <h3>Warnings — do not block downloads</h3>
-<p>Confirming the edition accepts these metadata differences for a download attempt. Complete-album and audio verification are still required before import.</p>
+<p>Confirming the edition accepts these metadata differences for a download attempt. Every imported track must pass audio verification. Missing or failed tracks can keep their existing library files while verified tracks are upgraded.</p>
 <ul>{% for warning in preview.comparison.warnings %}<li>{{warning}}</li>{% endfor %}</ul>
 {% endif %}
 <table>

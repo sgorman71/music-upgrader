@@ -138,7 +138,41 @@ class TidarrWorker:
         return {'id': identifier}
 
     def observe(self, identifier):
-        import mutagen
+        item = self._queue_item(identifier)
+        if item['status'] not in ('finished', 'error') or (item['status'] == 'error' and item.get('loading') is True):
+            return {'state': 'running', 'writer_complete': False, 'progress': item.get('progress')}
+        if item['status'] == 'error':
+            return {'state': 'failed', 'writer_complete': True}
+        return self._album_output(item['artist'], item['title'])
+
+    def submit_retry(self, request):
+        import re
+        if not re.fullmatch('[A-Za-z0-9-]{1,100}', str(request['attempt_id'])):
+            raise ValueError('Invalid retry identity')
+        selected = set(request['track_ids'])
+        tracks = [t for t in request['confirmation']['tidal']['tracks'] if t['id'] in selected]
+        if not selected or len(tracks) != len(selected):
+            raise ValueError('Retry tracks must belong to the confirmed edition')
+        for track in tracks:
+            item = {'id': request['attempt_id'] + '-' + str(track['id']), 'type': 'track',
+                    'status': 'queue_download', 'url': 'track/' + str(track['id']), 'quality': 'max',
+                    'atmosFilter': 'none', 'artist': request['confirmation']['tidal']['artist'],
+                    'title': track['title'], 'loading': False, 'error': False}
+            self._json('/api/save', {'item': item})
+        return {'id': request['attempt_id']}
+
+    def observe_retry(self, identifier, confirmation, track_ids):
+        items = [self._queue_item(identifier + '-' + str(tid)) for tid in track_ids]
+        if any(item['status'] not in ('finished', 'error') or item.get('loading') is True for item in items):
+            return {'state': 'running', 'writer_complete': False}
+        if all(item['status'] == 'error' for item in items):
+            return {'state': 'failed', 'writer_complete': True}
+        result = self._album_output(confirmation['tidal']['artist'], confirmation['tidal']['title'])
+        wanted = {(t['disc'], t['number']): t for t in confirmation['tidal']['tracks'] if t['id'] in track_ids}
+        result['tracks'] = [t for t in result['tracks'] if (t['disc_number'], t['track_number']) in wanted]
+        return result
+
+    def _queue_item(self, identifier):
         offset, item = 0, None
         while item is None:
             page = self._json('/api/queue/list?offset=' + str(offset) + '&limit=100')
@@ -146,12 +180,10 @@ class TidarrWorker:
             offset += len(page['queue'])
             if item is None and (not page['queue'] or offset >= page['total']):
                 raise ValueError('Tidarr job missing; review before retrying')
-        if item['status'] not in ('finished', 'error'):
-            return {'state': 'running', 'writer_complete': False, 'progress': item.get('progress')}
-        if item['status'] == 'error':
-            if item.get('loading') is True:
-                return {'state': 'running', 'writer_complete': False}
-            return {'state': 'failed', 'writer_complete': True}
+        return item
+
+    def _album_output(self, expected_artist, expected_album, allow_empty=False):
+        import mutagen
         matches = {}
         for path in self.workspace.rglob('*'):
             if path.is_symlink() or not path.is_file() or path.suffix.lower() not in ('.flac', '.m4a', '.mp3', '.wav', '.ogg', '.opus'):
@@ -162,8 +194,10 @@ class TidarrWorker:
             tags = audio.tags
             album = str(tags.get('album', [''])[0])
             artist = str(tags.get('albumartist', tags.get('artist', ['']))[0])
-            if album.casefold() == item['title'].casefold() and artist.casefold() == item['artist'].casefold():
+            if album.casefold() == expected_album.casefold() and artist.casefold() == expected_artist.casefold():
                 matches.setdefault(path.parent, []).append(path)
+        if not matches and allow_empty:
+            return {'tracks': []}
         if len(matches) != 1:
             raise ValueError('Album output is missing or ambiguous in staging; review files')
         directory, files = next(iter(matches.items()))
