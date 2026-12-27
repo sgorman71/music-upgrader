@@ -17,13 +17,18 @@
 <h3>Lidarr-reported file properties</h3>
 <ul>
 {% for file in preview.library.files %}
-<li>{{file.codec or 'Unknown codec'}} · {{file.bits or 'Unknown'}} bit · {{file.sample_rate_hz or 'Unknown'}} Hz · {{file.channels or 'Unknown'}} channels</li>
+<li>{{file.codec or 'Unknown codec'}} · {% if file.codec|lower in ['mp3','aac'] %}Lossy (bit depth not applicable){% else %}{{file.bits or 'Unknown'}} bit{% endif %} · {{file.sample_rate_hz or 'Unknown'}} Hz · {{file.channels or 'Unknown'}} channels</li>
 {% endfor %}
 </ul>
 <p>Future request policy: MAX stereo, no Atmos. No acquisition will start.</p>
-{% for issue in preview.comparison.issues %}
+{% for issue in preview.comparison.blockers|default(preview.comparison.issues) %}
 <p role="status">{{issue}}</p>
 {% endfor %}
+{% if preview.comparison.warnings %}
+<h3>Warnings — do not block downloads</h3>
+<p>Confirming the edition accepts these metadata differences for a download attempt. Complete-album and audio verification are still required before import.</p>
+<ul>{% for warning in preview.comparison.warnings %}<li>{{warning}}</li>{% endfor %}</ul>
+{% endif %}
 <table>
 <caption>Complete track comparison</caption>
 <thead>
@@ -38,9 +43,9 @@
 {% for row in preview.comparison.rows %}
 <tr>
 <td>{{row.disc}} / {{row.number}}</td>
-<td>{{row.library.title if row.library else 'Missing'}}{% if row.library %} · {{row.library.duration_ms|duration}} · {{row.library.version or ''}}{% endif %}
+<td>{{row.library.title if row.library else 'Missing'}}{% if row.library %} · {{row.library.duration_ms|duration}} · {{row.library.version or ''}} · Explicit: {{row.library.explicit|default(none)|yes_no}}{% endif %}
 </td>
-<td>{{row.tidal.title if row.tidal else 'Missing'}}{% if row.tidal %} · {{row.tidal.duration_ms|duration}} · {{row.tidal.version or ''}} · ISRC {{row.tidal.isrc or 'Unknown'}}{% endif %}
+<td>{{row.tidal.title if row.tidal else 'Missing'}}{% if row.tidal %} · {{row.tidal.duration_ms|duration}} · {{row.tidal.version or ''}} · ISRC {{row.tidal.isrc or 'Unknown'}} · Explicit: {{row.tidal.explicit|default(none)|yes_no}} · Streaming availability: {% if row.tidal.available is sameas true %}Available{% elif row.tidal.available is sameas false %}Unavailable{% else %}Unknown{% endif %}{% endif %}
 </td>
 <td>{{row.delta_ms|delta_seconds}}</td>
 </tr>

@@ -35,7 +35,7 @@ The coordinator has three polling threads in one process: download/import pollin
 - Lossy to lossless can qualify when edition requirements are met.
 - A lossless resolution increase qualifies only when neither bit depth nor sample rate decreases. Other combinations require review.
 - Catalog labels and Lidarr-reported baseline properties are not independent proof of delivered audio quality or mastering provenance.
-- Automatic matching checks identity/version, complete track positions/titles/versions, duration differences within two seconds, stereo availability and explicit/clean differences. Ambiguity requires intervention.
+- Automatic matching checks identity/version, complete track positions/titles/versions and stereo/no-Atmos evidence. Explicit/clean differences and catalog streaming-availability flags are retained as warnings. Duration differences are informational. Ambiguity requires intervention. Existing MP3/AAC files do not need reported bit depth; delivered lossless audio still requires measured resolution and full decoding.
 
 Candidate discovery targets lossy-to-lossless possibilities and standard-resolution lossless albums with matching hi-res catalog editions. It temporarily skips active plans, checks imported albums again when due, and suppresses unchanged rejected editions while continuing periodic discovery. Saved candidate editions are revalidated before confirmation.
 

@@ -18,7 +18,7 @@ def quality_summary(tracks, field):
     if len(values) != 1:
         return 'Mixed qualities — see tracks below'
     codec, bits, rate, channels = values.pop()
-    resolution = f'{bits}-bit' if bits else 'unknown bit depth'
+    resolution = 'lossy (bit depth not applicable)' if codec in ('MP3', 'AAC') else (f'{bits}-bit' if bits else 'unknown bit depth')
     sample_rate = f'{rate / 1000:g} kHz' if isinstance(rate, (int, float)) and rate else 'unknown sample rate'
     mode = 'stereo' if channels == 2 else ('mono' if channels == 1 else f'{channels or "unknown"} channels')
     return f'{codec} · {resolution} · {sample_rate} · {mode}'

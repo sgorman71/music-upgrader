@@ -47,7 +47,8 @@ def match_editions(automation, source, library, suggested_id=None):
         tidal=source.tidal_snapshot(item['id'],refresh=True) if getattr(automation,'_refresh_match',False) else source.tidal_snapshot(item['id'])
         automation._lookup_stage='matching'
         comparison=automation.planning.compare(library,tidal)
-        reasons.extend(comparison.get('issues',[]))
+        reasons.extend(comparison.get('blockers',comparison.get('issues',[])))
+        candidate['warnings']=comparison.get('warnings',[])
         if comparison['requires_review'] and not reasons:reasons.append('Edition evidence requires review')
         for row in comparison['rows']:
             left,right=row['library'] or {},row['tidal'] or {}

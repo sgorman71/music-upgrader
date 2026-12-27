@@ -221,7 +221,8 @@ class PlanningService:
             raise PlanningError('Confirmation not found', 404)
         library = json.loads(self._snapshot(db, row['library_snapshot_id'], run_id, aid, 'lidarr')['canonical_json'])
         tidal = json.loads(self._snapshot(db, row['tidal_snapshot_id'], run_id, aid, 'tidal')['canonical_json'])
-        return {k: row[k] for k in ('id', 'revision', 'edition_intent', 'decision', 'reason', 'created_at', 'source')} | {'library': library, 'tidal': tidal, 'issues': self.compare(library, tidal)['issues']}
+        comparison = self.compare(library, tidal)
+        return {k: row[k] for k in ('id', 'revision', 'edition_intent', 'decision', 'reason', 'created_at', 'source')} | {'library': library, 'tidal': tidal, **{k: comparison[k] for k in ('issues', 'blockers', 'warnings')}}
 
     def plan(self, identifier):
         with self.service.connect() as db:
@@ -332,6 +333,7 @@ class PlanningService:
     @staticmethod
     def compare(library, tidal):
         issues = list(library.get('issues', [])) + list(tidal.get('issues', []))
+        warnings = []
         if lossless_availability(tidal) == 'unavailable':
             issues.append('Lossless unavailable for this edition')
         if not all(data.get('artist') and data.get('title') for data in (library, tidal)):
@@ -358,17 +360,30 @@ class PlanningService:
             issues.append('Stereo-only catalog evidence is not established; Atmos or unknown modes require review.')
         if tidal.get('available') is not True or any(t.get('available') is not True for t in tidal['tracks']):
             issues.append('Catalog availability is not established for every track.')
+        for item, label in [(tidal, 'Album')] + [
+                (track, f"Track {track['disc']}/{track['number']} — {track['title']}") for track in tidal['tracks']]:
+            if item.get('available') is not True:
+                status = 'unavailable' if item.get('available') is False else 'unknown'
+                warnings.append(f'{label}: catalog streaming availability is {status}. Download may fail or be incomplete.')
         for position in set(left) & set(right):
             lflag, rflag = left[position].get('explicit'), right[position].get('explicit')
             if type(lflag) is bool and type(rflag) is bool and lflag != rflag:
                 issues.append('Library and Tidal explicit/clean track labels differ.')
+                disc, number = position
+                warnings.append(f"Track {disc}/{number} — {right[position]['title']}: explicit/clean labels differ "
+                                f"(library: {'explicit' if lflag else 'non-explicit'}; Tidal: {'explicit' if rflag else 'non-explicit'}).")
         issues = list(dict.fromkeys(issues))
+        warning_issues = {'Catalog availability is unproven',
+                          'Catalog availability is not established for every track.',
+                          'Library and Tidal explicit/clean track labels differ.'}
+        blockers = [issue for issue in issues if issue not in warning_issues]
         rows = []
         for disc, number in sorted(set(left) | set(right)):
             l, r = left.get((disc, number)), right.get((disc, number))
             delta = r['duration_ms'] - l['duration_ms'] if l and r and l.get('duration_ms') is not None and r.get('duration_ms') is not None else None
             rows.append({'disc': disc, 'number': number, 'library': l, 'tidal': r, 'delta_ms': delta})
-        return {'rows': rows, 'issues': issues, 'requires_review': bool(issues), 'policy': {'quality': 'MAX', 'channels': 2, 'allow_atmos': False}}
+        return {'rows': rows, 'issues': issues, 'blockers': blockers, 'warnings': sorted(set(warnings)),
+                'requires_review': bool(blockers), 'policy': {'quality': 'MAX', 'channels': 2, 'allow_atmos': False}}
 
     def _read_pair(self, aid, tidal_id, refresh):
         source = self._source()

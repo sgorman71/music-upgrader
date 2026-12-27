@@ -17,8 +17,8 @@ class Catalog:
 
 class MetadataTests(unittest.TestCase):
  def setUp(self):self.library=Library();self.catalog=Catalog();self.service=MetadataService(self.library,self.catalog)
- def test_aac_missing_bit_depth_does_not_block_but_other_missing_properties_do(self):
-  for codec,rate,channels,blocked in [('AAC','44.1kHz',2,False),('FLAC','44.1kHz',2,True),('','44.1kHz',2,True),('AAC',None,2,True),('AAC','44.1kHz',None,True)]:
+ def test_lossy_missing_bit_depth_does_not_block_but_other_missing_properties_do(self):
+  for codec,rate,channels,blocked in [('AAC','44.1kHz',2,False),('MP3','44.1kHz',2,False),('mp3','44.1kHz',2,False),('FLAC','44.1kHz',2,True),('','44.1kHz',2,True),('AAC',None,2,True),('AAC','44.1kHz',None,True),('MP3',None,2,True),('MP3','44.1kHz',None,True)]:
    with self.subTest(codec=codec,rate=rate,channels=channels):
     self.library.track_files=lambda aid:[{'id':5,'mediaInfo':{'audioCodec':codec,'audioSampleRate':rate,'audioChannels':channels}}]
     result=MetadataService(self.library,self.catalog).library_snapshot(2)

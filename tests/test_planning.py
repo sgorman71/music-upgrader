@@ -104,6 +104,9 @@ class PlanningTests(unittest.TestCase):
         self.assertTrue(comparison['requires_review'])
         self.assertTrue(any('release/version' in issue for issue in comparison['issues']))
         self.assertTrue(any('explicit/clean' in issue for issue in comparison['issues']))
+        self.assertTrue(any('explicit/clean' in warning for warning in comparison['warnings']))
+        self.assertFalse(any('explicit/clean' in blocker for blocker in comparison['blockers']))
+        self.assertTrue(any('release/version' in blocker for blocker in comparison['blockers']))
 
     def test_changed_source_marks_stale_without_overwriting_history(self):
         p = self.plan(); preview = self.preview(p); self.confirm(p, preview)
