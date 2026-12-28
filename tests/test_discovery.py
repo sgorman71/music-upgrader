@@ -37,6 +37,36 @@ class PipelineTests(unittest.TestCase):
         scan=self.auto.start_scan()
         for _ in range(5):self.auto.tick()
         return self.auto.scan(scan['id'])
+    def test_status_links_match_available_albums_across_result_buckets(self):
+        from music_upgrader.web import create_app
+        scan_id = self.run_scan()['id']
+        with self.service.connect() as db:
+            db.execute("DELETE FROM discovery_failures WHERE scan_id=?", (scan_id,))
+            for aid, state, success, error in (
+                (1, 'skipped', None, 'timeout'),
+                (2, 'pending', 123, 'timeout'),
+                (3, 'pending', None, None),
+                (4, 'unavailable', None, 'timeout'),
+            ):
+                if aid != 1:
+                    db.execute("INSERT INTO discovery_items(scan_id,album_id,state,result_json) VALUES(?,?,?,?)",
+                               (scan_id, aid, state, '{}'))
+                db.execute("INSERT INTO discovery_failures(scan_id,album_id,last_success_at,error_category) VALUES(?,?,?,?)",
+                           (scan_id, aid, success, error))
+        client = create_app(self.service, 'fixture-session-secret', 'hash', 'fixture-token').test_client()
+        headers = {'Authorization': 'Bearer fixture-token'}
+        html = client.get('/status', headers=headers).get_data(as_text=True)
+        for metric, expected in [('failed', {1, 2}), ('unchecked', {1, 3})]:
+            url = f'/candidates?scan_id={scan_id}&show=all&check_status={metric}'
+            self.assertIn(url.replace('&', '&amp;'), html)
+            scan = self.auto.view_scan(scan_id, check_status=metric)
+            self.assertEqual(scan['progress'][metric], len(expected))
+            self.assertEqual({row['album_id'] for row in scan['items']}, expected)
+            page = client.get(url, headers=headers)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.data.count(b'<tr>') - 1, len(expected))
+            self.assertIn(b'Never successfully checked', page.data)
+
     def test_no_upgrade_gate_is_saved_as_skipped_with_its_reason(self):
         self.result.update(state='no_upgrade',upgrade_potential='none',reason='No potential upgrade among plausible Tidal editions.')
         self.result.pop('tidal')

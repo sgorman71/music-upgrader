@@ -358,7 +358,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         metrics = StatusMetrics(auto).snapshot(request.args.get('range', '24h'))
         sync = getattr(auto, 'lidarr_sync', None)
         lidarr = sync.status_snapshot() if sync else {}
-        return page('status.html', coverage=coverage, activity=activity, metrics=metrics, lidarr=lidarr)
+        return page('status.html', scan_id=scan['id'] if scan else None, coverage=coverage, activity=activity, metrics=metrics, lidarr=lidarr)
 
     @app.get('/candidates')
     @protected

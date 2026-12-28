@@ -12,6 +12,16 @@ from .planning import encode, PlanningError, content_hash
 def label(value):
     return ' '.join(re.findall(r'\w+', (value or '').casefold()))
 
+def matches_coverage(item, metric):
+    if item['state'] == 'unavailable':
+        return False
+    if metric == 'failed':
+        return bool(item.get('error_active'))
+    if metric == 'unchecked':
+        return item.get('last_success_at') is None
+    raise ValueError('Unknown coverage metric')
+
+
 class AutomationService:
     def __init__(self, planning):
         self.planning = planning
@@ -304,7 +314,8 @@ class AutomationService:
         result['progress'] = {**inventory, 'discovered': len(current), 'checked': sum(checked(item) for item in current),
                               'queued': sum(item['state'] == 'pending' for item in current),
                               'excluded': sum(item.get('reason') == 'Already present in an active plan.' for item in current), 'suppressed': sum(item.get('reason') == 'Rejected edition suppressed; unchanged evidence.' for item in current),
-                              'failed': sum(bool(item.get('error_active')) for item in current),
+                              'failed': sum(matches_coverage(item, 'failed') for item in current),
+                              'unchecked': sum(matches_coverage(item, 'unchecked') for item in current),
                               'unavailable': len(result['items']) - len(current)}
         result['cooldown_seconds'] = self.cooldown_seconds()
         result['total']=len(result['items']);result['completed']=sum(x['state']!='pending' for x in result['items'])
@@ -337,7 +348,7 @@ class AutomationService:
         since, until = boundary(checked_from), boundary(checked_to, end=True)
         if since is not None and until is not None and since >= until:
             raise PlanningError('Check date From must be on or before To')
-        if checked not in ('all','recorded','unrecorded') or check_status not in ('all','queued','checking','checked','failed','rate_limited','not_required','not_recorded'):
+        if checked not in ('all','recorded','unrecorded') or check_status not in ('all','queued','checking','checked','failed','unchecked','rate_limited','not_required','not_recorded'):
             raise PlanningError('Invalid check filter')
         codecs, depths, rates = set(), set(), set()
         for item in scan['items']:
@@ -355,8 +366,8 @@ class AutomationService:
         def matches(item):
             files = (item.get('library') or {}).get('files', [])
             stamp = item.get('last_checked_at')
-            if check_status == 'failed':
-                if not item.get('error_active'):
+            if check_status in ('failed', 'unchecked'):
+                if not matches_coverage(item, check_status):
                     return False
             elif check_status != 'all' and item['check_status'] != check_status:
                 return False
