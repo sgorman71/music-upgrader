@@ -62,6 +62,9 @@ class CandidateTemplateTests(unittest.TestCase):
         item=dict(album_id=7,state='needs_review',artist='Artist',title='Album',check_status='queued',error_active=True,error_at=123,error_source='lidarr',error_stage='library',error_category='invalid_metadata',held=True)
         with app.test_request_context('/candidates?show=all'):
             html=render_template('candidates.html',csrf='fixture',scan={'id':'scan','state':'running','items':[item],'total':1})
+        self.assertIn('form="retry-one" name="album_ids" value="7">Retry check', html)
+        self.assertIn('action="/candidates/scan/retry"', html)
+        self.assertIn('Retry all failed checks shown (1)', html)
         for text in ('Lidarr','library','invalid metadata','UTC failure time','Automatic retries paused after three failures'):
             self.assertIn(text,html)
         self.assertNotIn('Queue Tidal recheck',html)

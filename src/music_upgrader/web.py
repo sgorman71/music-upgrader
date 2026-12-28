@@ -445,7 +445,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         if not all(value.isdecimal() for value in values):
             raise PlanningError('Invalid album selection')
         automation_service().retry_selected(scan_id, [int(value) for value in values])
-        return redirect('/candidates?scan_id=' + scan_id)
+        return redirect('/candidates?scan_id=' + scan_id + '&show=all&check_status=failed')
 
     @app.post('/api/v1/candidates/scans/<scan_id>/retry')
     @protected

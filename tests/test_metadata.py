@@ -125,7 +125,7 @@ class LibraryQualityTests(unittest.TestCase):
 class VinylPositionTests(unittest.TestCase):
  def test_official_absolute_positions_and_original_evidence(self):
   from music_upgrader.metadata import track
-  for label,absolute in (('A1',1),('A5',5),('B1',6),('B5',10)):
+  for label,absolute in (('A',1),('B',3),('A1',1),('A5',5),('B1',6),('B5',10)):
    with self.subTest(label=label):
     result=track(dict(id=1,mediumNumber=1,trackNumber=label,absoluteTrackNumber=absolute),'lidarr')
     self.assertEqual(result['number'],absolute)
@@ -133,7 +133,7 @@ class VinylPositionTests(unittest.TestCase):
     self.assertEqual(result['track_number_source'],'absoluteTrackNumber')
  def test_invalid_or_missing_absolute_and_malformed_labels_fail(self):
   from music_upgrader.metadata import track
-  for label,absolute in (('A1',None),('B1',0),('A1',-1),('A1',True),('A1','B2'),('A-1',1),('A 1',1),('1/2',1)):
+  for label,absolute in (('A',None),('B',0),('AB',2),('A1',None),('B1',0),('A1',-1),('A1',True),('A1','B2'),('A-1',1),('A 1',1),('1/2',1)):
    with self.subTest(label=label,absolute=absolute),self.assertRaises(AdapterError):
     track(dict(id=1,mediumNumber=1,trackNumber=label,absoluteTrackNumber=absolute),'lidarr')
  def test_tidal_side_labels_never_use_lidarr_fallback(self):

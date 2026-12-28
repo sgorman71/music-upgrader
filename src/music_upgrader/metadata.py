@@ -56,7 +56,7 @@ def tidal_summary(a, country):
 def track(t, source):
     value = t.get('duration')
     original_position = t.get('trackNumber')
-    side_position = source == 'lidarr' and isinstance(original_position, str) and re.fullmatch(r'[A-Za-z]+[0-9]+', original_position) is not None
+    side_position = source == 'lidarr' and isinstance(original_position, str) and re.fullmatch(r'[A-Za-z]|[A-Za-z]+[0-9]+', original_position) is not None
     position = number(t.get('absoluteTrackNumber')) if side_position else number(original_position)
     result = dict(id=positive_id(t.get('id')), title=text(t.get('title')), disc=number(t.get('mediumNumber') if source == 'lidarr' else t.get('volumeNumber')), number=position, duration_ms=duration_ms(value, source)['duration_ms'] if value is not None else None, version=text(t.get('version')), explicit=optional_bool(t.get('explicit')), isrc=text(t.get('isrc')) or None)
     if side_position:

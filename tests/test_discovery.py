@@ -67,6 +67,27 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(page.data.count(b'<tr>') - 1, len(expected))
             self.assertIn(b'Never successfully checked', page.data)
 
+    def test_retry_forms_queue_only_selected_failures(self):
+        from music_upgrader.web import create_app
+        sid = self.run_scan()['id']
+        with self.service.connect() as db:
+            db.execute("DELETE FROM discovery_failures WHERE scan_id=?", (sid,))
+            for aid in (1, 2, 3):
+                if aid != 1:
+                    db.execute("INSERT INTO discovery_items(scan_id,album_id,state,result_json) VALUES(?,?,'needs_review','{}')", (sid, aid))
+                db.execute("INSERT INTO discovery_failures(scan_id,album_id,error_category,held,consecutive_failures) VALUES(?,?,'invalid_metadata',1,3)", (sid, aid))
+        client = create_app(self.service, 'fixture-session-secret', 'hash', 'fixture-token').test_client()
+        headers = {'Authorization': 'Bearer fixture-token'}
+        for selected, remaining in [(['1'], 2), (['2', '3'], 0)]:
+            response = client.post(f'/candidates/{sid}/retry', headers=headers, data={'album_ids': selected})
+            self.assertEqual(response.status_code, 302)
+            self.assertIn('show=all&check_status=failed', response.location)
+            page = client.get(response.location, headers=headers).get_data(as_text=True)
+            self.assertEqual(page.count('>Retry check</button>'), remaining)
+            items = self.auto.scan(sid)['items']
+            self.assertEqual(sum(item['held'] for item in items), remaining)
+            self.assertEqual(sum(item['state'] == 'pending' for item in items), 3 - remaining)
+
     def test_no_upgrade_gate_is_saved_as_skipped_with_its_reason(self):
         self.result.update(state='no_upgrade',upgrade_potential='none',reason='No potential upgrade among plausible Tidal editions.')
         self.result.pop('tidal')

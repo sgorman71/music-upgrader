@@ -246,7 +246,7 @@ The database stores lookup attempts, successes and active errors independently o
 
 Technical failures retry through normal batch budgets after bounded backoff. Three consecutive failures pause automatic retry until Queue Tidal recheck is explicitly selected. A requeue preserves the active error until success. Legacy errors whose original cause was not retained show cause unavailable; original exceptions are not invented. General Status distinguishes temporary exclusions, rejected editions suppressed, unresolved failures and albums never successfully checked. These counts can overlap with queued work.
 
-The Failed check-status filter includes unresolved errors already queued for retry. Finished-check counts retain completed attempts while those albums wait in the queue. Lidarr vinyl side labels such as A1/B1 use its validated numeric absoluteTrackNumber, preserving the original label; no positions are guessed and duplicate/coverage safeguards still apply.
+The Failed check-status filter includes unresolved errors already queued for retry. Finished-check counts retain completed attempts while those albums wait in the queue. Use **Retry check** for one album or **Retry all failed checks shown** below the table for visible failures. Queued checks stay listed until successful. Lidarr vinyl side labels such as A/B and A1/B1 use its validated numeric absoluteTrackNumber, preserving the original label; no positions are guessed and duplicate/coverage safeguards still apply.
 
 ## Chart provenance, definitions and local time
 

@@ -55,12 +55,15 @@
 <label>To (Eastern)<input type="date" name="checked_to" value="{{request.args.get('checked_to','')}}" form="candidate-filters"></label>
 </details></th>
 </tr></thead><tbody>
-{% set visible = namespace(count=0) %}
+{% set visible = namespace(count=0, retries=[]) %}
 {% for item in scan['items'] %}
 {% set bucket = item.triage_bucket|default('ready' if item.state == 'candidate' else 'needs_choice' if item.state == 'needs_review' else 'other') %}
 {% set show = request.args.get('show','candidates') %}
 {% if show == 'all' or (show == 'candidates' and bucket == 'ready') or (show == 'review' and bucket == 'needs_choice') or (show == 'backlog' and bucket in ['no_proven_upgrade','no_match']) or (show == 'waiting' and bucket == 'waiting') or (show == 'resolved' and bucket == 'resolved') or (show == 'unavailable' and item.state == 'unavailable') %}{% set visible.count = visible.count + 1 %}<tr>
-<td>{% if item.state in ['candidate','needs_review'] and bucket not in ['resolved','waiting'] %}<input type="checkbox" name="album_ids" value="{{item.album_id}}" aria-label="Select {{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}">{% else %}—{% endif %}</td>
+<td>{% if item.error_active and item.state not in ('planned', 'unavailable', 'pending') %}
+{% set visible.retries = visible.retries + [item.album_id] %}
+<button type="submit" form="retry-one" name="album_ids" value="{{item.album_id}}">Retry check</button>
+{% elif item.state in ['candidate','needs_review'] and bucket not in ['resolved','waiting'] %}<input type="checkbox" name="album_ids" value="{{item.album_id}}" aria-label="Select {{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}">{% else %}—{% endif %}</td>
 <td>{{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}</td>
 <td>{% if item.library %}{{item.library.files|default([])|candidate_quality_summary}}{% else %}Not checked{% endif %}</td>
 <td>{% if item.tidal %}{{item.tidal.title}} · {{item.tidal.catalog_quality|replace('_',' ')}}{% else %}—{% endif %}</td>
@@ -72,6 +75,16 @@
 </tbody></table></div>
 
 </form>
+{% if visible.retries %}
+<form id="retry-one" method="post" action="/candidates/{{scan.id}}/retry">
+<input type="hidden" name="csrf" value="{{csrf}}">
+</form>
+<form method="post" action="/candidates/{{scan.id}}/retry">
+<input type="hidden" name="csrf" value="{{csrf}}">
+{% for aid in visible.retries %}<input type="hidden" name="album_ids" value="{{aid}}">{% endfor %}
+<button>Retry all failed checks shown ({{visible.retries|length}})</button>
+</form>
+{% endif %}
 {% else %}<p>Automatic discovery is preparing your library. View Status for metadata freshness and Tidal lookup progress.</p>{% endif %}
 </div>
 {% endblock %}
