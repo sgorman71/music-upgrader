@@ -69,6 +69,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
     if not secret_key or not admin_password_hash or not cli_token:
         raise ValueError('Authentication secrets are required')
     from .settings import SettingsStore
+    from . import watchlist
     settings_store = settings_store or SettingsStore(service)
     app = Flask(__name__)
     app.add_template_filter(candidate_quality_summary, 'candidate_quality_summary')
@@ -261,7 +262,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
 
     def settings_context(**extra):
         config = settings_store.config()
-        return dict(discovery_settings=settings_store.discovery(),
+        return dict(watch_settings=settings_store.watch(), discovery_settings=settings_store.discovery(),
                     connection_config={name: config.get(name, '') for name in ('lidarr_url', 'tidarr_url')},
                     lidarr_key_saved=bool(config.get('lidarr_api_key')),
                     tidarr_key_saved=bool(config.get('tidarr_api_key')),
@@ -289,6 +290,9 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
                     ('albums_per_batch', 'wait_min_minutes', 'wait_max_minutes',
                      'request_spacing_seconds', 'requests_per_batch', 'recheck_days')})
                 message = 'Discovery settings saved. Changes apply to the next batch; saved waits and cooldowns remain in force.'
+            elif section == 'watch':
+                settings_store.save_watch(request.form.get('enabled') == 'on', request.form.get('hours'))
+                message = 'Watchlist settings saved.'
             elif section == 'session':
                 settings_store.save_login_duration(request.form.get('login_duration', ''))
                 message = 'Login duration saved. It applies the next time you sign in.'
@@ -358,7 +362,9 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         metrics = StatusMetrics(auto).snapshot(request.args.get('range', '24h'))
         sync = getattr(auto, 'lidarr_sync', None)
         lidarr = sync.status_snapshot() if sync else {}
-        return page('status.html', scan_id=scan['id'] if scan else None, coverage=coverage, activity=activity, metrics=metrics, lidarr=lidarr)
+        rows = watchlist.entries(service)
+        counts = {key: sum(r['bucket'] == key for r in rows) for key in watchlist.LABELS}
+        return page('status.html', watch_counts=counts, watch_labels=watchlist.LABELS, scan_id=scan['id'] if scan else None, coverage=coverage, activity=activity, metrics=metrics, lidarr=lidarr)
 
     @app.get('/candidates')
     @protected
@@ -551,12 +557,33 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         if session(): session().pop('draft_id', None)
         return redirect('/plans/' + plan['id'])
 
+    @app.post('/plans/watchlist')
+    @protected
+    def watchlist_action():
+        action = request.form.get('action')
+        rid = request.form.get('request_id')
+        if action == 'all':
+            watchlist.queue(service)
+        elif action == 'check' and rid:
+            watchlist.queue(service, rid)
+        elif action == 'acknowledge' and rid:
+            from .workflow import now
+            with service.connect() as db:
+                db.execute("UPDATE tidal_watch SET acknowledged_at=? WHERE request_id=? AND outcome='available'", (now(), rid))
+        else:
+            raise PlanningError('Invalid watchlist action')
+        return redirect('/plans?watch=all')
+
     @app.get('/plans')
     @protected
     def plans_page():
         if request.args.get('view') == 'history':
             return redirect('/history')
         plans = [plan for plan in planning.list_plans() if plan.get('lifecycle', 'active') == 'active']
+        view = request.args.get('watch')
+        if view in (*watchlist.LABELS, 'all'):
+            rows = watchlist.entries(service)
+            return page('watchlist.html', rows=rows, labels=watchlist.LABELS, view=view)
         return page('plans.html', plans=plans, drafts=planning.list_drafts())
 
     @app.get('/plans/<plan_id>')

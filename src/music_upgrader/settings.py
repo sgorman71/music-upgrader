@@ -42,6 +42,16 @@ class SettingsStore:
         self._save('discovery',result)
         return result
 
+    def watch(self):
+        with self.service.connect() as db:
+            row = db.execute("SELECT value_json FROM preferences WHERE name='tidal_watch'").fetchone()
+        return json.loads(row[0]) if row else {'enabled': True, 'hours': 24}
+
+    def save_watch(self, enabled, hours):
+        if type(enabled) is not bool or not str(hours).isdigit() or not 1 <= int(hours) <= 720:
+            raise ValueError('Choose an interval from 1 to 720 hours')
+        self._save('tidal_watch', {'enabled': enabled, 'hours': int(hours)})
+
     def login_duration(self):
         with self.service.connect() as db:
             row=db.execute("SELECT value_json FROM preferences WHERE name='login_duration'").fetchone()

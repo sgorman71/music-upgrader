@@ -327,6 +327,7 @@ class PlanningService:
             pending = db.execute('SELECT id FROM tidal_add_requests WHERE run_id=? AND album_id=? AND resolved_at IS NULL', (identifier, aid)).fetchone()
             if not pending:
                 db.execute('INSERT INTO tidal_add_requests(id,run_id,album_id,fields_json,source_json,requested_at) VALUES(?,?,?,?,?,?)', (str(uuid.uuid4()),identifier,aid,encode(fields),encode(source),now()))
+                db.execute("UPDATE edition_matches SET state='skipped' WHERE run_id=? AND album_id=? AND state='pending'", (identifier, aid))
                 self.service.event(db, identifier, 'tidal_add_requested', {'album_id': aid})
         return self.plan(identifier)
 
@@ -408,11 +409,15 @@ class PlanningService:
                    (sid, identifier, aid, source, data['id'], data.get('country', ''), 1, encode(data), content_hash(data), data['observed_at'], paired))
         return sid
 
-    def preview_edition(self, identifier, aid, tidal_id, refresh=False, lookup_origin="manual_plan"):
+    def preview_edition(self, identifier, aid, tidal_id, refresh=False, lookup_origin="manual_plan", *, watch_id=None):
         self._target(identifier, aid)
         library, tidal = self._read_pair(aid, tidal_id, refresh)
         with self.service.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if watch_id:
+                from .watchlist import current
+                if not current(db, watch_id, identifier, aid):
+                    raise PlanningError('Watchlist eligibility changed', 409)
             album = db.execute('SELECT * FROM run_albums WHERE run_id=? AND album_id=?', (identifier, aid)).fetchone()
             revision = db.execute('SELECT coalesce(max(revision),0) FROM edition_confirmations WHERE run_id=? AND album_id=?', (identifier, aid)).fetchone()[0]
             if album['confirmation_id']:
@@ -428,7 +433,7 @@ class PlanningService:
             record_lookup(db, aid, library, tidal, libid, sid, lookup_origin)
         return {'snapshot_id': sid, 'library_snapshot_id': libid, 'revision': revision, 'library': library, 'tidal': tidal, 'comparison': self.compare(library, tidal)}
 
-    def confirm_edition(self, identifier, aid, snapshot_id, revision, intent, reason='', decision='confirmed', idempotency_key=None):
+    def confirm_edition(self, identifier, aid, snapshot_id, revision, intent, reason='', decision='confirmed', idempotency_key=None, *, watch_id=None, automatic=False):
         revision_number(revision)
         if not isinstance(snapshot_id, str) or not 1 <= len(snapshot_id) <= 100:
             raise PlanningError('Invalid edition evidence reference')
@@ -457,6 +462,12 @@ class PlanningService:
         duplicate = False
         with self.service.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if automatic and db.execute('SELECT 1 FROM tidal_add_requests WHERE run_id=? AND album_id=? AND resolved_at IS NULL', (identifier, aid)).fetchone():
+                raise PlanningError('Pending Tidal request requires a watchlist check', 409)
+            if watch_id:
+                from .watchlist import current
+                if stale or decision != 'confirmed' or not current(db, watch_id, identifier, aid):
+                    raise PlanningError('Watchlist evidence or eligibility changed', 409)
             current_revision = db.execute('SELECT coalesce(max(revision),0) FROM edition_confirmations WHERE run_id=? AND album_id=?', (identifier, aid)).fetchone()[0]
             existing = db.execute('SELECT request_json FROM edition_confirmations WHERE idempotency_key=?', (key,)).fetchone() if key else None
             if existing:
@@ -475,6 +486,11 @@ class PlanningService:
                 db.execute('INSERT INTO edition_confirmations(id,run_id,album_id,revision,library_snapshot_id,tidal_snapshot_id,edition_intent,decision,reason,idempotency_key,request_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                            (cid, identifier, aid, revision + 1, libid, tidalid, intent, decision, reason.strip(), key, request, now()))
                 db.execute('UPDATE run_albums SET confirmation_id=?,state=? WHERE run_id=? AND album_id=?', (cid, 'confirmed' if decision == 'confirmed' else 'review_required', identifier, aid))
+                if watch_id:
+                    db.execute("UPDATE edition_confirmations SET source='automatic' WHERE id=?", (cid,))
+                    db.execute("""UPDATE tidal_watch SET checked_at=?,queued_at=NULL,outcome='available',
+                               reason='Exact upgrade matched and approved.', confirmation_id=? WHERE request_id=?""",
+                               (now(), cid, watch_id))
                 if decision == 'confirmed':
                     db.execute('UPDATE tidal_add_requests SET resolved_at=? WHERE run_id=? AND album_id=? AND resolved_at IS NULL', (now(), identifier, aid))
                 self.service.event(db, identifier, 'catalog_edition_reviewed', {'album_id': aid, 'decision': decision, 'revision': revision + 1, 'acquisition_enabled': False})

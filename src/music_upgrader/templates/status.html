@@ -5,6 +5,12 @@
 <div class="page-content page-status"><h2>Status</h2>
 <p>Library coverage and background catalog activity. Updates every 30 seconds without requesting catalog metadata.</p>
 {% set metrics=metrics|default({}) %}{% set health=metrics.health|default({}) %}{% set albums=metrics.albums|default({}) %}
+{% if watch_counts is defined %}
+<section class="status-card"><h3><a href="/plans?watch=all">Tidal Request Watchlist</a></h3>
+<dl class="status-metrics">{% for key,label in watch_labels.items() %}
+<div><dt>{{label}}</dt><dd><a href="/plans?watch={{key}}" aria-label="{{label}} ({{watch_counts[key]}})">{{watch_counts[key]}}</a></dd></div>
+{% endfor %}</dl></section>
+{% endif %}
 <section aria-labelledby="general-status"><h2 id="general-status">General status</h2>
 <section class="status-card"><h3>Library coverage</h3><dl class="status-metrics">
 {% for key,label in [('total','Albums with files'),('discovered','Discovered'),('checked','Finished checks'),('successful','Successful checks'),('failed','Failed checks'),('unchecked','Never successfully checked'),('queued','Queued'),('excluded','Temporarily excluded'),('suppressed','Rejected editions suppressed'),('unavailable','Unavailable')] %}

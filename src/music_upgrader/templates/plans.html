@@ -3,7 +3,7 @@
 <div class="page-content page-plans">
 <h2>Plans</h2>
 {% set pending_view = request.args.get('tidal_requests') == 'pending' %}
-<nav aria-label="Plan views"><a href="/plans" {% if not pending_view %}aria-current="page"{% endif %}>Active</a> · <a href="/plans?tidal_requests=pending" {% if pending_view %}aria-current="page"{% endif %}>Pending Tidal Requests</a></nav>
+<nav aria-label="Plan views"><a href="/plans" {% if not pending_view %}aria-current="page"{% endif %}>Active</a> · <a href="/plans?tidal_requests=pending" {% if pending_view %}aria-current="page"{% endif %}>Pending Tidal Requests</a> · <a href="/plans?watch=all">Tidal Request Watchlist</a></nav>
 <h3>{{'Pending Tidal Requests' if pending_view else 'Active'}}</h3>
 
 {% set unfinished = drafts|rejectattr('created_run_id')|rejectattr('abandoned_at')|list %}

@@ -74,7 +74,7 @@ class LookupReconciliationTests(unittest.TestCase):
         stamp=preview['tidal']['observed_at']
         with self.service.connect() as db:
             # Reconstruct a genuine schema-14 database before replaying migration 15.
-            for table in ('backlog_previews', 'backlog_resolutions', 'backlog_batches', 'plan_lookup_evidence'):
+            for table in ('tidal_watch', 'backlog_previews', 'backlog_resolutions', 'backlog_batches', 'plan_lookup_evidence'):
                 db.execute('DROP TABLE '+table)
             db.execute('PRAGMA user_version=14');db.commit()
             migrate(db);migrate(db)

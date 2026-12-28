@@ -14,6 +14,13 @@
 <p>Changes apply to the next batch. Active cooldowns and saved waits remain in force. Automatic backoff and upstream retry delays always apply.</p>
 <button class="button-primary">Save discovery settings</button>
 </form></section>
+<section aria-labelledby="watch-settings"><h3 id="watch-settings">Tidal Request Watchlist</h3>
+<form method="post" action="/settings/watch">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label><input type="checkbox" name="enabled" {% if watch_settings.enabled %}checked{% endif %}> Automatically check pending requests</label>
+<label>Check every (hours)<input type="number" name="hours" min="1" max="720" value="{{watch_settings.hours}}" required></label>
+<p>Unique matching upgrades can be approved in the existing plan. Downloads still require your approval. Manual and queued checks continue when automatic scheduling is off.</p>
+<button>Save watchlist settings</button></form></section>
 <section aria-labelledby="connection-config"><h3 id="connection-config">Configuration</h3>
 <p>URLs must be service origins, including the port when needed. Connection changes require idle downloads and imports. Blank API-key fields retain saved keys.</p>
 <form method="post" action="/settings/config" autocomplete="off">

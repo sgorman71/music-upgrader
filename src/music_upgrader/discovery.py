@@ -30,6 +30,8 @@ class AutomationService:
         from .scheduling import CatalogPolicy
         self.scheduler = DiscoveryScheduler(self.service)
         self.policy = CatalogPolicy(self.service)
+        from .watchlist import Watchlist
+        self.watchlist = Watchlist(self)
         from .progress import ProgressHistory
         self.progress = ProgressHistory(self.service)
         metadata = getattr(planning, 'metadata', None)
@@ -467,7 +469,9 @@ class AutomationService:
         if not self.policy.can_run():
             return
         with self.service.connect() as db:
-            task=db.execute("SELECT * FROM edition_matches WHERE state='pending' LIMIT 1").fetchone()
+            task=db.execute("SELECT * FROM edition_matches e WHERE state='pending' AND NOT EXISTS (SELECT 1 FROM tidal_add_requests t WHERE t.run_id=e.run_id AND t.album_id=e.album_id AND t.resolved_at IS NULL) LIMIT 1").fetchone()
+        if not task and self.watchlist.tick():
+            return
         item=None if task else self.scheduler.select_item(self)
         if not task and not item:
             try:self._expand()
@@ -521,7 +525,7 @@ class AutomationService:
                 if result['state']=='matched' and not album.get('confirmation') and plan.get('lifecycle','active')=='active':
                     preview=self.planning.preview_edition(task['run_id'],aid,result['tidal']['id'],lookup_origin='automatic_plan')
                     if content_hash(preview['library'])!=content_hash(result['library']) or content_hash(preview['tidal'])!=content_hash(result['tidal']):raise PlanningError('Metadata changed; review edition')
-                    self.planning.confirm_edition(task['run_id'],aid,preview['snapshot_id'],preview['revision'],'same_edition',reason='Automatically matched edition')
+                    self.planning.confirm_edition(task['run_id'],aid,preview['snapshot_id'],preview['revision'],'same_edition',reason='Automatically matched edition', automatic=True)
                     with self.service.connect() as db:db.execute("UPDATE edition_confirmations SET source='automatic' WHERE id=(SELECT confirmation_id FROM run_albums WHERE run_id=? AND album_id=?) AND revision=? AND reason='Automatically matched edition'",(task['run_id'],aid,preview['revision']+1))
                 with self.service.connect() as db:db.execute('UPDATE edition_matches SET state=?,result_json=? WHERE run_id=? AND album_id=?',(result['state'],encode(result),task['run_id'],aid))
             else:

@@ -10,14 +10,15 @@ def track_title(value):
     return label(value)
 
 
-def match_editions(automation, source, library, suggested_id=None):
+def match_editions(automation, source, library, suggested_id=None, *, fresh=False):
     from .discovery import label
     query=library['artist']+' '+library['title']
-    page={'items':[source.tidal_snapshot(suggested_id)],'total':1} if suggested_id else source.search_editions(query)
+    options = {'refresh': True} if fresh else {}
+    page={'items':[source.tidal_snapshot(suggested_id)],'total':1} if suggested_id else source.search_editions(query, **options)
     items=list(page['items']);total=page.get('total',len(items));pages=1;offset=len(items)
     complete=offset>=total
     while not suggested_id and not complete and pages<10:
-        extra=source.search_editions(query,offset=offset);pages+=1
+        extra=source.search_editions(query,offset=offset, **options);pages+=1
         previous_ids={item['id'] for item in items}
         if extra.get('total',total)!=total or not extra['items'] or any(item['id'] in previous_ids for item in extra['items']):break
         items.extend(extra['items']);offset+=len(extra['items']);complete=offset>=total
@@ -44,7 +45,7 @@ def match_editions(automation, source, library, suggested_id=None):
         if upgrade_potential(library.get('files',[]),item.get('catalog_quality'))=='none':
             reasons.append('No potential upgrade for this edition');continue
         automation._lookup_stage='edition'
-        tidal=source.tidal_snapshot(item['id'],refresh=True) if getattr(automation,'_refresh_match',False) else source.tidal_snapshot(item['id'])
+        tidal=source.tidal_snapshot(item['id'],refresh=True) if fresh or getattr(automation,'_refresh_match',False) else source.tidal_snapshot(item['id'])
         automation._lookup_stage='matching'
         comparison=automation.planning.compare(library,tidal)
         reasons.extend(comparison.get('blockers',comparison.get('issues',[])))

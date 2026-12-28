@@ -7,12 +7,31 @@ import math
 import random
 from .workflow import now
 from .settings import discovery_settings
-from .adapters import MetadataBackgroundYield, MetadataRateLimited, _BACKGROUND
+from .adapters import AdapterError, MetadataBackgroundYield, MetadataRateLimited, _BACKGROUND
 
 _BATCH = ContextVar('catalog_batch', default=None)
 _ALBUM = ContextVar('catalog_album', default=None)
 _BACKOFF = (90, 180, 360, 720, 1440)
 _CATEGORIES = ('search', 'album', 'tracks')
+
+
+
+
+class WatchBudget(AdapterError):
+    pass
+
+
+_WATCH = ContextVar('watch_steps', default=None)
+
+
+@contextmanager
+def watch_steps(steps, phase):
+    # Resume multi-page reads across pacing yields. Confirmation gets a fresh read.
+    token = _WATCH.set((steps, phase))
+    try:
+        yield
+    finally:
+        _WATCH.reset(token)
 
 
 class CatalogPolicy:
@@ -68,6 +87,8 @@ class CatalogPolicy:
                 rejection = MetadataRateLimited((control['blocked_until'] - instant) / 1000)
             elif background and control['next_request_at'] > instant:
                 rejection = MetadataBackgroundYield('Background catalog pacing')
+            elif _WATCH.get() and len(_WATCH.get()[0]) >= settings['requests_per_batch']:
+                raise WatchBudget('Watchlist check request budget reached')
             elif batch_id:
                 batch = db.execute('SELECT * FROM discovery_batches WHERE id=?', (batch_id,)).fetchone()
                 settings = discovery_settings(db, batch)
@@ -134,6 +155,9 @@ class CatalogPolicy:
         return sha256(json.dumps(key, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
     def cached_step(self, key):
+        if _WATCH.get():
+            steps, phase = _WATCH.get()
+            return steps.get((phase, self._step_key(key)))
         if _BATCH.get() is None or _ALBUM.get() is None:
             return None
         with self.service.connect() as db:
@@ -145,6 +169,10 @@ class CatalogPolicy:
         return None
 
     def save_step(self, key, value):
+        if _WATCH.get():
+            steps, phase = _WATCH.get()
+            steps[phase, self._step_key(key)] = value
+            return
         if _BATCH.get() is None or _ALBUM.get() is None:
             return
         serialized = json.dumps({'saved_at': now(), 'value': value})

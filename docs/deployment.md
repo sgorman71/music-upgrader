@@ -76,7 +76,7 @@ Open `http://127.0.0.1:8787/login` on the host or forwarded address. Sign in and
 
 ## Existing installation transition
 
-Back up stopped state and save the previous image/manifest first. Preserve UID/GID, paths, secrets, source origins and Lidarr staging mapping. Build with the existing ownership arguments and retain that user in the private manifest. The earlier repository transition alone required no data conversion. The backlog-resolution release advances the application database to schema 16; preserve a matching stopped-state backup before startup. Deployment does not automatically resolve any backlog rows.
+Back up stopped state and save the previous image/manifest first. Preserve UID/GID, paths, secrets, source origins and Lidarr staging mapping. Build with the existing ownership arguments and retain that user in the private manifest. The earlier repository transition alone required no data conversion. The watchlist release advances the application database to schema 17; preserve a matching stopped-state backup before startup. Deployment does not automatically resolve any backlog rows.
 
 Finish or reconcile external work before updating only the coordinator. Preserve settings.json, password override, database sidecars and candidate artifacts. Never run two coordinators against one database. Keep the old image and matching state for rollback. See [Operations](operations.md).
 

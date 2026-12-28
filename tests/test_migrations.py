@@ -23,7 +23,7 @@ class MigrationTests(unittest.TestCase):
     def test_preserves_version_one_data_and_is_idempotent(self):
         before = {table:self.db.execute('SELECT * FROM '+table).fetchall() for table in ('artifacts','artifact_files','workflow_events','acquisition_attempts')}
         migrate(self.db); migrate(self.db)
-        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone()[0], 16)
+        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone()[0], 17)
         self.assertEqual(self.db.execute("SELECT mode FROM runs WHERE id='old'").fetchone()[0], 'simulation')
         self.assertIsNone(self.db.execute("SELECT confirmation_id FROM run_albums WHERE run_id='old'").fetchone()[0])
         for table, rows in before.items(): self.assertEqual(self.db.execute('SELECT * FROM '+table).fetchall(), rows)
@@ -48,7 +48,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_schema_fifteen_upgrade_preserves_saved_discovery_and_scheduling(self):
         migrate(self.db)
-        for table in ('backlog_previews', 'backlog_resolutions', 'backlog_batches'):
+        for table in ('tidal_watch', 'backlog_previews', 'backlog_resolutions', 'backlog_batches'):
             self.db.execute('DROP TABLE ' + table)
         self.db.execute('PRAGMA user_version=15')
         self.db.execute("INSERT INTO discovery_scans(id,state,created_at,expanded) VALUES('saved','complete',1000,1)")
@@ -64,7 +64,7 @@ class MigrationTests(unittest.TestCase):
         before = {table: self.db.execute('SELECT * FROM ' + table).fetchall() for table in tables}
         migrate(self.db)
         migrate(self.db)
-        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone()[0], 16)
+        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone()[0], 17)
         for table, rows in before.items():
             self.assertEqual(self.db.execute('SELECT * FROM ' + table).fetchall(), rows)
         self.assertEqual(self.db.execute('SELECT count(*) FROM backlog_resolutions').fetchone()[0], 0)
