@@ -11,6 +11,20 @@ from .offline_choices import choices, choose, initialize_choices, latest_id
 from .offline_store import EvidenceStore, VERSION
 from .offline_watch import Watchlist, LATEST_SQL
 
+PAGE_SIZE = 15
+STATUS_HELP = {
+    'saved': 'Your previous decision is saved. There is nothing to review right now.',
+    'recommend': 'Your library quality is on the left. Tidarr lists a higher quality on the right. Open the album to compare.',
+    'review': 'Tidarr lists a possible improvement on the right. Check the track match before choosing this edition.',
+    'no_upgrade': 'The album matches, but the catalog shows no quality improvement over your files.',
+    'hires_unverified': 'The album matches in lossless quality. The saved catalog data cannot confirm Hi-Res availability.',
+    'incomplete': 'The search or edition details are incomplete. Discovery needs more information.',
+    'not_found': 'The completed search found no matching edition. Open the album to watch for one.',
+    'ceiling': 'You already have 24-bit FLAC. Upgrader skips further searches for this album.',
+    'unknown': 'Lidarr has not supplied enough file quality information to compare this album.',
+    'unavailable': 'The library copy is unavailable for comparison.',
+    'error': 'The service could not finish checking this album.',
+}
 LABELS = dict(saved='No action needed', recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
               review='Needs review', incomplete='Incomplete evidence',
               not_found='Not found', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
@@ -67,7 +81,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     app = Flask(__name__, static_folder=None, template_folder="offline-ui")
     app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost']
     token = secrets.token_hex(32)
-    app.jinja_env.globals.update(labels=LABELS, reasons=REASONS, csrf=token, quality=quality,
+    app.jinja_env.globals.update(labels=LABELS, status_help=STATUS_HELP, reasons=REASONS, csrf=token, quality=quality,
                                   search=bool(search), edition=bool(edition), version=VERSION)
     app.jinja_env.filters['utc'] = lambda ms: (
         datetime.fromtimestamp(ms / 1000, timezone.utc).strftime('%d %b %Y · %H:%M UTC')
@@ -143,7 +157,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 best = state[option]
                 if not best:
                     continue
-                if view == key and offset <= counts[key] < offset + 31:
+                if view == key and offset <= counts[key] < offset + PAGE_SIZE:
                     rows.append(dict(data['decision'], library=data['library'], best=best,
                                      revision=state['revision'], status='recommend' if key == 'upgrades' else 'review',
                                      link=handoff(data['library'], best['tidal_id'])))
@@ -156,18 +170,21 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         page = request.args.get('page', 1, type=int)
         if not 1 <= page <= 1000000:
             abort(400)
-        offset = (page - 1) * 30
+        total = 0
+        offset = (page - 1) * PAGE_SIZE
         q = request.args.get('q', '').strip()[:250]
         status = request.args.get('status', '')
         rows, counts = [], {}
         if view == 'watchlist':
             loader = g.watch.missing_page if status == 'missing' else g.watch.page
-            rows = loader(offset=offset, limit=31)
+            total = g.watch.list_count(missing=status == 'missing')
+            rows = loader(offset=offset, limit=PAGE_SIZE)
             for row in rows:
                 if row['decision'] in ('recommend', 'review', 'no_upgrade'):
                     row['label'] = watch_label(row, choices(g.store, g.store.inspect(row['snapshot_id'])))
         elif view in ('upgrades', 'review'):
             rows, counts = action_rows(view, offset)
+            total = counts[view]
         elif view == 'library':
             db = g.store._db
             db.create_function('fold', 1, lambda s: (s or '').casefold())
@@ -178,6 +195,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id"""
             for sid, metadata, outcome in db.execute(query, (VERSION, q, q.casefold())):
                 row = json.loads(outcome)
+                if not status and not offset <= total < offset + PAGE_SIZE:
+                    total += 1
+                    continue
                 if row['status'] in ('recommend', 'review', 'no_upgrade'):
                     state = choices(g.store, g.store.inspect(sid))
                     row['kept'] = state['kept']
@@ -189,12 +209,12 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                         row['status'] = 'saved'
                 if status and status != row['status']:
                     continue
-                if offset:
-                    offset -= 1
-                    continue
-                rows.append(dict(row, library=json.loads(metadata)))
-                if len(rows) == 31:
-                    break
+                if offset <= total < offset + PAGE_SIZE:
+                    rows.append(dict(row, library=json.loads(metadata)))
+                total += 1
+        pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        if page > pages:
+            return redirect(url_for('home', view=view, page=pages, q=q, status=status), 303)
         sync = coverage = None
         cfg = app.config.get('SYNC_CONFIG')
         if view != 'library':
@@ -203,8 +223,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             if cfg and cfg.enabled:
                 sync = dict(sync_status(g.store, cfg),
                             tidarr_limit=cfg.tidarr_limit)
-        return render_template('offline.html', view=view, rows=rows[:30], more=len(rows)>30, sync=sync,
-                               coverage=coverage, watching=g.store._db.execute('SELECT count(*) FROM watches WHERE active=1').fetchone()[0], counts=counts, q=q, status=status, page=page)
+        return render_template('offline.html', view=view, rows=rows, pages=pages, sync=sync,
+                               coverage=coverage, watching=g.watch.list_count(), counts=counts, q=q, status=status, page=page)
 
     @app.get('/album/<sid>')
     def detail(sid):

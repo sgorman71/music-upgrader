@@ -58,7 +58,7 @@
 {% endmacro %}
 {% macro discovery() %}
 <section class="coverage">
-<div class="line"><strong>Discovery · {{ coverage.state }}</strong>{% if view != 'settings' %}<a href="/settings">Settings</a>{% endif %}</div>
+<div class="line"><strong>Discovery · {{ coverage.state }}</strong></div>
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }}</p>{% endif %}
 <p>{{ coverage.total }} albums{{ ' · Last known inventory' if not coverage.inventory_current }} · {{ coverage.checked }} checked · {{ coverage.ceiling }} at 24-bit FLAC</p>
 {% if coverage.total %}<progress aria-label="Assessed or at quality ceiling" max="{{ coverage.total }}" value="{{ coverage.checked + coverage.ceiling }}"></progress>{% endif %}
@@ -174,7 +174,7 @@
 {% for code,label in labels.items() if code not in ('error','saved') %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button>Filter</button></form>
 {% elif view=='watchlist' %}
-<nav class="tabs"><a href="/watchlist" {% if status!='missing' %}aria-current="page"{% endif %}>Watching &amp; requested</a>
+<nav class="tabs" aria-label="Watchlist sections"><a href="/watchlist" {% if status!='missing' %}aria-current="page"{% endif %}>Watching &amp; requested</a>
 <a href="/watchlist?status=missing" {% if status=='missing' %}aria-current="page"{% endif %}>Missing from Tidal</a></nav>
 <p>{{ 'Open an album to request it. Requests are optional.' if status=='missing' else 'Availability changes stay here. Better editions appear in Upgrades.' }}</p>
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }} <a href="/settings">Discovery settings</a></p>{% endif %}
@@ -194,8 +194,12 @@
 {% if row.requested_at %}<small>Requested · {{ row.requested_at|utc }}</small>{% endif %}
 {% if row.reason=='hires_unverified' %}<small>{{ outcome(row.decision,row.reason) }}</small>{% endif %}
 {% if row.next_check_at %}<small>{{ 'Queued since' if row.next_check_at<=g.now else 'Next check due' }} · {{ row.next_check_at|utc }}</small>{% endif %}</div>
-{% elif row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>
-{% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}</div>
+{% else %}
+{% if view=='library' %}<span class="hint" tabindex="0" aria-describedby="hint-{{ loop.index }}">{% endif %}
+{% if row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>
+{% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}
+{% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }}</span></span>{% endif %}
+{% endif %}</div>
 {% if row.best %}{{ match(row.best,row.link,row.status) }}
 {% if row.revision %}{{ compare(lib,row.best,view=='review') }}{{ controls(row.snapshot_id,row.revision,row.best,row.status) }}{% endif %}
 {% endif %}</article>
@@ -211,8 +215,20 @@
 {% elif view=='review' %}<h2>Nothing needs your judgment</h2><p>Incomplete searches stay in Library until there is enough evidence.</p>
 {% elif view=='watchlist' %}No albums in this group. <a href="/library">Browse library</a>
 {% else %}No albums on this page. <a href="/library">Clear filters</a>{% endif %}</article>{% endfor %}
-<nav aria-label="Pages">{% for n,label in [(page-1,'Previous'),(page+1,'Next')] %}
-{% if (n<page and n>0) or (n>page and more) %}<a href="?page={{ n }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}">{{ label }}</a>{% endif %}
-{% endfor %}</nav>
+{% if pages > 1 %}
+<nav class="pages" aria-label="Pages">
+{% for n,label,enabled in [(1,'First',page>1),(page-1,'Previous',page>1),(page+1,'Next',page<pages),(pages,'Last',page<pages)] %}
+{% if loop.index == 3 %}
+<form method="get">
+<input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="status" value="{{ status }}">
+<label><input aria-label="Page number" type="number" name="page" min="1" max="{{ pages }}" value="{{ page }}" required> of {{ pages }}</label>
+<button hidden>Go to page</button>
+</form>
+{% endif %}
+{% if enabled %}<a href="?page={{ n }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}">{{ label }}</a>
+{% else %}<span aria-disabled="true">{{ label }}</span>{% endif %}
+{% endfor %}
+</nav>
+{% endif %}
 {% endif %}{% endif %}
 </main></html>

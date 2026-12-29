@@ -168,6 +168,11 @@ class Watchlist:
         return list(self._entries(f'WHERE w.active=1 ORDER BY {_UNREAD} DESC,w.watched_at DESC,'
                                   'w.album_id,w.territory LIMIT ? OFFSET ?', (limit, offset)))
 
+    def list_count(self, missing=False):
+        if missing:
+            return self.db.execute(f'SELECT count(*) FROM ({_MISSING})', (VERSION,)).fetchone()[0]
+        return self.db.execute('SELECT count(*) FROM watches WHERE active=1').fetchone()[0]
+
     def missing_page(self, offset=0, limit=31):
         """Show complete negative searches without creating fake watch records."""
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:

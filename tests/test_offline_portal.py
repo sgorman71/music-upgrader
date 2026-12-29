@@ -145,6 +145,13 @@ class PortalTests(unittest.TestCase):
     def test_pagination_and_filter(self):
         for i in range(32):
             self.save(id=i+1, title=f'Album {i:02d}')
-        self.assertEqual(self.client.get('/library').text.count('<article>'), 30)
-        self.assertEqual(self.client.get('/library?page=2').text.count('<article>'), 2)
+        self.assertEqual(self.client.get('/library').text.count('<article>'), 15)
+        page = self.client.get('/library?page=2&q=album&status=not_found').text
+        self.assertEqual(page.count('role="tooltip"'), 15)
+        self.assertIn('page=3&amp;q=album&amp;status=not_found', page)
+        self.assertIn('max="3" value="2"', page)
+        self.assertIn('of 3', self.client.get('/watchlist?status=missing').text)
+        self.assertNotIn('<a href="/settings">Settings</a>', self.client.get('/').text)
+        self.assertEqual(self.client.get('/library?page=99').status_code, 303)
+        self.assertEqual(self.client.get('/library?page=3').text.count('<article>'), 2)
         self.assertEqual(self.client.get('/library?q=album+22').text.count('<article>'), 1)
