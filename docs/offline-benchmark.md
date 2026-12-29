@@ -13,3 +13,34 @@ The runner blocks Python socket operations and reads members directly from the a
 - **summary.json** reports counts, not accuracy. Prior calibration, hand-selected edition reviews and cross-date joins are development evidence. Measure precision and recall separately on independently labeled data.
 
 The pure engine in [offline_discovery.py](../src/music_upgrader/offline_discovery.py) separates library eligibility, candidate scoring, album identity, track compatibility and catalog quality. Use eligibility before obtaining candidates. A caller can pass a lazy iterable to discover. Use compare for an isolated pair, even for a library album already at the ceiling. The existing portal and its workers never import this module.
+
+## Isolated discovery store
+
+Use a trusted, sanitized single-territory archive and a local directory restricted to the owner. Run from the v2 worktree. Choose the territory of the archived evidence. Do not point these commands at the live coordinator, a mounted service directory or the v1 workflow database.
+
+```sh
+mkdir -p inbox
+export PYTHONPATH=src
+python3 scripts/offline-discovery.py --db inbox/evidence.sqlite load inbox/sanitized-benchmark.zip --territory US
+python3 scripts/offline-discovery.py --db inbox/evidence.sqlite replay
+python3 scripts/offline-discovery.py --db inbox/evidence.sqlite index --limit 20
+```
+
+For the next page, pass the last returned cursor as the value of `--after`. Use `--album-id` with a Lidarr ID to see all its observations. To examine one record, replace the example snapshot ID with one returned by the index.
+
+```sh
+python3 scripts/offline-discovery.py --db inbox/evidence.sqlite inspect SNAPSHOT_ID
+```
+
+These commands run locally with Python socket events blocked. The store checks the v2 SQLite application identifier before accepting an existing database. The archive and database contain private listening metadata. Keep both outside Git and out of logs. Inspection prints one album's evidence, including track lists.
+
+### Replay contract
+
+- An archive import is a single transaction. Duplicate inventory or discovery album IDs, an unknown inventory reference or a conflicting catalog territory cause the batch to fail. The database can be reused after rollback.
+- Each observation includes the library file evidence, territory, available timestamps, reported search completion, effective list completion and ordered candidate references. Quality-only references have no search rank. A catalog track list may come from an earlier review or calibration. The evidence source and available dates remain attached. Older evidence cannot prove present availability.
+- At the quality ceiling, on an unavailable album or with unknown library coverage, the pipeline records a skipped search and never iterates the candidate generator. Retain the original archive for a future import if eligibility changes. Replaying a skipped observation cannot invent a negative search.
+- Eligible albums retain candidates below the title threshold as well as evaluated candidates. Inspection shows the original order separately from the decision rank. Each alignment entry contains the zero-based library track index, catalog track index and a variant flag. A null index means the other track was unpaired.
+- Unchanged evidence and rules reuse the existing decision. Changed evidence creates a separate snapshot. A fingerprint of the engine, matching, policy and storage source files versions decisions. Running replay after a change adds decisions without overwriting old ones. Pass the previous version string using `inspect SNAPSHOT_ID --version VERSION` for a historical result.
+- Replay processes all stored snapshots, including historical ones. Its totals count observations. Load totals describe that input batch. Neither operation starts a scheduler or contacts Lidarr or Tidarr.
+
+Storage preserves what the archive contains. A completed historical search with an abbreviated list is still incomplete for replay. This offline experiment does not reconstruct missing candidates, refresh the catalog or submit watchlist requests.

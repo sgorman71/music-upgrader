@@ -12,31 +12,8 @@ from zipfile import ZipFile
 
 from music_upgrader import offline_discovery as v2
 from music_upgrader import track_matching as v1
-
-
-def no_network(event, _args):
-    if event.startswith('socket.'):
-        raise RuntimeError('Offline replay forbids network access')
-
-
-def read_inputs(archive):
-    manifest = json.loads(archive.read('manifest.json'))
-    if hashlib.sha256(Path(v1.__file__).read_bytes()).hexdigest() != manifest['source_checksum']:
-        raise ValueError('Wrong v1 matcher revision')
-
-    def read(name):
-        data = archive.read(name + '.jsonl')
-        if name != 'prior-calibration':
-            entry = manifest['files'][name + '.jsonl']
-            if hashlib.sha256(data).hexdigest() != entry['sha256']:
-                raise ValueError(f'Checksum mismatch for {name}')
-        return [json.loads(line) for line in data.splitlines() if line.strip()]
-
-    return (read('library'), read('discovery'), read('pairs'), read('prior-calibration'))
-
-
-def references(row):
-    return row['candidates'] + row['quality_evidence']
+from music_upgrader.offline_archive import (archived_candidates, baseline, complete_list,
+                                            no_network, read_inputs, references)
 
 
 def assemble(discovery, direct, prior):
@@ -77,31 +54,16 @@ def measure_pairs(pairs, prior):
                    quality=new['quality'], forced_decision=new['decision'])
 
 
-def baseline(current, saved, fallback):
-    merged = {**(saved or {}), **current}
-    if not merged.get('tracks') and fallback:
-        # Reuse historical track links only when every latest file ID still agrees.
-        candidate = {**fallback, **current}
-        if v2.eligibility(candidate) in ('eligible', 'ceiling'):
-            return candidate
-    return merged
-
-
 def measure_searches(inventory, discovery, catalog, direct=()):
     latest = {x['id']: x for x in inventory}
     fallback = {p['library']['id']: p['library'] for p in direct}
     for row in discovery:
         aid = row['album_id']
         lib = baseline(latest[aid], row.get('library'), fallback.get(aid))
-        # A completed provider search may have left only a handful of saved summaries.
-        candidates = {}
-        for ref in references(row):
-            tid = ref['id']
-            candidates[tid] = {**catalog.get(tid, {}), **candidates.get(tid, {}), **ref}
+        candidates = list(archived_candidates(row, catalog))
         total = row.get('search_total')
-        complete = (row.get('search_complete') is True and total == len(candidates)
-                    and len({c['id'] for c in row['candidates']}) == total)
-        decision = v2.discover(lib, list(candidates.values()), search_complete=complete)
+        complete = complete_list(row)
+        decision = v2.discover(lib, candidates, search_complete=complete)
         eligibility = v2.eligibility(lib)
         if eligibility != 'eligible' and (decision['results'] or decision.get('selected_id')):
             raise ValueError('Screened album reached comparison')
@@ -110,7 +72,7 @@ def measure_searches(inventory, discovery, catalog, direct=()):
         comparisons = decision['results']
         yield dict(library_id=aid, artist=lib['artist'], album=lib['title'], eligibility=eligibility,
                    saved_candidates=len(candidates), expected=total, complete_list=complete,
-                   archived_track_lists=sum(bool(c.get('tracks')) for c in candidates.values()),
+                   archived_track_lists=sum(bool(c.get('tracks')) for c in candidates),
                    plausible=len(comparisons),
                    matched=sum(r['identity'] == 'matched' for r in comparisons),
                    missing_track_evidence=sum(r['compatibility'] == 'unknown' for r in comparisons),
