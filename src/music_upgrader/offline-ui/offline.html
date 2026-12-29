@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en" data-theme="{{ g.theme }}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ view|title }} · Music Upgrader</title>
+<style>
+{% include 'offline-style.html' %}
+</style>
+{% macro action(name, text) %}
+<form method="post" action="{{ url_for('change', sid=data.decision.snapshot_id,action=name) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if name=='confirm' %}<label><input type="checkbox" name="submitted" value="yes" required> I submitted this request outside Upgrader.</label>{% endif %}
+<button>{{ text }}</button></form>
+{% endmacro %}
+{% macro match(best,link) %}
+{% if best %}
+<p><strong>{{ best.album.title }}</strong> · {{ best.album.catalog_quality or 'Catalog quality unknown' }}</p>
+<p>{{ best.matched }} of {{ best.matched + best.missing }} tracks paired · {{ best.extra }} extra
+{% if best.variants or best.album_variant %} · Check recording versions{% endif %}
+{% if best.quality=='potential' %} · Potential {{ 'hi-res' if best.album.catalog_quality=='HI_RES_LOSSLESS' else 'lossless' }} upgrade{% endif %}</p>
+{% if link %}<a href="{{ link[0] }}" rel="noreferrer noopener">{{ link[1] }} ↗</a>
+{% else %}<small>Tidarr links disabled offline</small>{% endif %}
+{% endif %}
+{% endmacro %}
+<a class="skip" href="#main-content">Skip to content</a><header><div class="wrap">
+<strong>♫ &nbsp; Music Upgrader</strong><small>Offline preview</small>
+<nav aria-label="Main navigation">
+{% for key in ['upgrades','library','watchlist','settings'] %}
+<a href="{{ '/' if key=='upgrades' else '/'+key }}" {% if view==key %}aria-current="page"{% endif %}>{{ key|title }}{% if key=='watchlist' and g.alerts %} ({{ g.alerts }} new){% endif %}</a>
+{% endfor %}
+</nav></div></header>
+<main class="wrap" id="main-content">
+{% if view=='album' %}
+{% set lib=data.library %}{% set d=data.decision %}
+<a href="/library">← Library</a>
+<h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {{ quality(lib) }}</p>
+<article><strong>{{ labels[d.status] }}</strong>
+<p>{{ reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>
+<small>Saved evidence · {{ data.observed_at|utc }}</small>
+{% if best and d.status!='not_found' %}
+<hr>{{ match(best,link) }}
+{% if best.alignment %}
+<details><summary>Compare tracks</summary>
+<div class="pair"><strong>Library</strong><strong>Tidarr</strong></div>
+{% for left,right,variant in best.alignment %}
+<div class="pair"><span>{{ lib.tracks[left].title if left is not none else 'Extra track' }}</span>
+<span>{{ best.album.tracks[right].title if right is not none else 'Missing' }}
+{% if variant %}<small>Check version</small>{% endif %}</span></div>
+{% endfor %}</details>
+{% endif %}{% endif %}</article>
+<article><h2>Watchlist</h2>
+{% if watch and watch.active %}
+{% if watch.unread %}<strong>Newly available</strong>{{ action('read','Mark as read') }}{% endif %}
+<p>{{ watch.status|capitalize }} · Next check due {{ watch.next_check_at|utc }}</p>
+{{ action('stop','Stop watching') }}
+{% else %}{{ action('watch','Watch album') }}{% endif %}
+{% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|utc }}</p>
+{% elif d.status=='not_found' %}{{ action('confirm','Record request and watch') }}{% endif %}
+<small>Watching never submits a request. Live checks are off.</small>
+{% if history %}<details><summary>History</summary>{% for item in history %}
+<p>{{ item.event|replace('_',' ')|capitalize }} · {{ item.at|utc }}</p>{% endfor %}</details>{% endif %}
+</article>
+{% else %}
+<h1>{{ view|title }}</h1>
+{% if view=='settings' %}
+<article><h2>Appearance</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Theme <select name="theme">{% for key in ['system','light','dark'] %}
+<option value="{{ key }}" {% if key==g.theme %}selected{% endif %}>{{ key|title }}</option>{% endfor %}</select></label><button>Save</button></form></article>
+<article><h2>Discovery</h2><p>Saved evidence only · Live checks off</p>
+<p>Watch interval · 7 days</p><p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
+<small>{{ version }}</small></article>
+{% else %}
+{% if view=='library' %}
+<form class="filter"><input aria-label="Artist or album" placeholder="Artist or album" name="q" value="{{ q }}">
+<select name="status" aria-label="Discovery status"><option value="">All outcomes</option>
+{% for code,label in labels.items() if code!='error' %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<button>Filter</button></form>
+{% elif view=='watchlist' %}<p>Saved availability changes · Automatic lookups off</p>
+{% else %}<p>Possible improvements based on saved catalog quality.</p>{% endif %}
+{% for row in rows %}
+{% set lib=row if view=='watchlist' else row.library %}
+<article><div class="line"><div><a href="/album/{{ row.snapshot_id }}"><strong>{{ lib.title }}</strong></a>
+<small>{{ lib.artist }} · {{ row.territory }}{% if view!='watchlist' %} · {{ quality(lib) }}{% endif %}</small></div>
+{% if view=='watchlist' %}<div>{{ 'Newly available' if row.unread else row.status|capitalize }}
+<small>{{ labels[row.decision] }} · Due {{ row.next_check_at|utc }}</small></div>
+{% else %}<span>{{ labels[row.status] }}</span>{% endif %}</div>
+{% if row.best %}{{ match(row.best,row.link) }}{% endif %}</article>
+{% else %}<article>{% if view=='upgrades' %}<h2>No confirmed opportunities in this snapshot</h2>
+<p>Incomplete searches and uncertain matches stay in the library.</p><a href="/library?status=review">Review uncertain matches →</a>
+{% elif view=='watchlist' %}Open an album in <a href="/library">Library</a> to watch it.
+{% else %}No albums on this page. <a href="/library">Clear filters</a>{% endif %}</article>{% endfor %}
+<nav aria-label="Pages">{% for n,label in [(page-1,'Previous'),(page+1,'Next')] %}
+{% if (n<page and n>0) or (n>page and more) %}<a href="?page={{ n }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}">{{ label }}</a>{% endif %}
+{% endfor %}</nav>
+{% endif %}{% endif %}
+</main></html>

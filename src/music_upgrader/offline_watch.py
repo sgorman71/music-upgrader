@@ -1,0 +1,227 @@
+"""Local watches over saved discovery decisions. No provider access or background work."""
+import json
+import time
+
+from .offline_store import VERSION
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS watches (
+        album_id INTEGER NOT NULL, territory TEXT NOT NULL, active INTEGER NOT NULL,
+        snapshot_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL,
+        watched_at INTEGER NOT NULL, requested_at INTEGER, checked_at INTEGER, next_check_at INTEGER,
+        notified_at INTEGER, acknowledged_at INTEGER, PRIMARY KEY(album_id,territory),
+        FOREIGN KEY(snapshot_id,version) REFERENCES decisions(snapshot_id,version))""",
+    """CREATE TABLE IF NOT EXISTS watch_events (
+        id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL, territory TEXT NOT NULL,
+        event TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL, snapshot_id TEXT NOT NULL,
+        FOREIGN KEY(album_id,territory) REFERENCES watches(album_id,territory))""",
+    """CREATE TABLE IF NOT EXISTS catalog_cooldown (
+        id INTEGER PRIMARY KEY CHECK(id=1), until_ms INTEGER NOT NULL)""",
+)
+
+# Shared by the portal and watches. An older archive imported later must not
+# override a more recent observation. Use insertion order only to resolve ties.
+LATEST_SQL = """
+SELECT s.cursor,s.id,s.album_id,s.territory,s.library,s.search FROM snapshots s
+WHERE s.cursor=(
+    SELECT t.cursor FROM snapshots t JOIN albums a ON a.digest=t.library
+    WHERE t.album_id=s.album_id AND t.territory=s.territory
+    ORDER BY coalesce(json_extract(t.search,'$.observed_at'),
+                      json_extract(a.metadata,'$.observed_at'),0) DESC,t.cursor DESC LIMIT 1)
+"""
+
+_ENTRY = """
+SELECT w.album_id,w.territory,w.active,w.snapshot_id,w.version,w.status,w.watched_at,
+       w.requested_at,w.checked_at,w.next_check_at,w.notified_at,w.acknowledged_at,
+       json_extract(a.metadata,'$.artist') AS artist, json_extract(a.metadata,'$.title') AS title,
+       json_extract(d.outcome,'$.status') AS decision, json_extract(d.outcome,'$.reason') AS reason
+FROM watches w JOIN snapshots s ON s.id=w.snapshot_id JOIN albums a ON s.library=a.digest
+JOIN decisions d ON d.snapshot_id=w.snapshot_id AND d.version=w.version
+"""
+_UNREAD = "(w.active=1 AND w.status='available' AND w.notified_at IS NOT NULL AND w.acknowledged_at IS NULL)"
+_PAUSED = {'unknown', 'ceiling', 'unavailable'}
+
+
+def _status(decision):
+    if decision in _PAUSED:
+        return 'paused'
+    return {'recommend': 'available', 'no_upgrade': 'available', 'not_found': 'waiting',
+            'incomplete': 'incomplete', 'review': 'review'}[decision]
+
+
+class Watchlist:
+    """Use a dedicated offline EvidenceStore, with all times in epoch milliseconds."""
+
+    def __init__(self, store, *, clock=None, interval_ms=7 * 86400000):
+        if type(interval_ms) is not int or interval_ms < 1:
+            raise ValueError('Expected positive recheck interval')
+        self.clock = clock or (lambda: time.time_ns() // 1000000)
+        self.interval = interval_ms
+        self.store = store
+        self.db = store._db
+        with store.atomic():
+            for statement in _SCHEMA:
+                self.db.execute(statement)
+
+    def _entries(self, clause, params=()):
+        cursor = self.db.execute(_ENTRY + clause, params)
+        keys = [col[0] for col in cursor.description]
+        for row in cursor:
+            entry = dict(zip(keys, row))
+            entry['active'] = bool(entry['active'])
+            entry['unread'] = (entry['active'] and entry['status'] == 'available'
+                               and entry['notified_at'] is not None and entry['acknowledged_at'] is None)
+            if entry['status'] == 'error':
+                entry['reason'] = 'check_failed'
+            yield entry
+
+    def get(self, album_id, territory):
+        return next(self._entries('WHERE w.album_id=? AND w.territory=?', (album_id, territory.upper())), None)
+
+    def entries(self, *, include_inactive=False):
+        clause = '' if include_inactive else 'WHERE w.active=1 '
+        return list(self._entries(clause + 'ORDER BY w.watched_at DESC,w.album_id,w.territory'))
+
+    def unread_count(self):
+        return self.db.execute(f'SELECT COUNT(*) FROM watches w WHERE {_UNREAD}').fetchone()[0]
+
+    def page(self, offset=0, limit=31):
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('Invalid watchlist page')
+        return list(self._entries(f'WHERE w.active=1 ORDER BY {_UNREAD} DESC,w.watched_at DESC,'
+                                  'w.album_id,w.territory LIMIT ? OFFSET ?', (limit, offset)))
+
+    def notifications(self):
+        return list(self._entries(f'WHERE {_UNREAD} ORDER BY w.notified_at DESC'))
+
+    def history(self, album_id, territory):
+        return [dict(event=event, at=at, status=status, snapshot_id=sid)
+                for event, at, status, sid in self.db.execute(
+                    'SELECT event,at,status,snapshot_id FROM watch_events '
+                    'WHERE album_id=? AND territory=? ORDER BY id DESC', (album_id, territory.upper()))]
+
+    def _event(self, key, event, now):
+        self.db.execute("""INSERT INTO watch_events(album_id,territory,event,at,status,snapshot_id)
+                           SELECT album_id,territory,?,?,status,snapshot_id FROM watches
+                           WHERE album_id=? AND territory=?""", (event, now, *key))
+
+    def _latest(self, key):
+        row = self.db.execute(f"""
+            SELECT s.id,d.outcome,json_extract(s.search,'$.observed_at')
+            FROM ({LATEST_SQL}) s LEFT JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
+            WHERE s.album_id=? AND s.territory=?""", (VERSION, *key)).fetchone()
+        if not row or not row[1]:
+            raise ValueError('No current saved decision for this album and territory')
+        sid, outcome, checked = row
+        return sid, _status(json.loads(outcome)['status']), checked
+
+    def _deadline(self, status, now):
+        return None if status in ('paused', 'available') else now + self.interval
+
+    def watch(self, album_id, territory):
+        key = album_id, territory.upper()
+        with self.store.atomic():
+            current = self.get(*key)
+            if not current or not current['active']:
+                sid, status, checked = self._latest(key)
+                now = self.clock()
+                self.db.execute("""
+                    INSERT INTO watches(album_id,territory,active,snapshot_id,version,status,watched_at,
+                                        checked_at,next_check_at) VALUES (?,?,1,?,?,?,?,?,?)
+                    ON CONFLICT(album_id,territory) DO UPDATE SET active=1,
+                      snapshot_id=excluded.snapshot_id,version=excluded.version,status=excluded.status,
+                      watched_at=excluded.watched_at,checked_at=excluded.checked_at,
+                      next_check_at=excluded.next_check_at,notified_at=NULL,acknowledged_at=NULL""",
+                    (*key, sid, VERSION, status, now, checked, self._deadline(status, now)))
+                self._event(key, 'watched', now)
+            return self.get(*key)
+
+    def confirm(self, album_id, territory):
+        """Record a user's explicit confirmation of an external request. Never submit it."""
+        key = album_id, territory.upper()
+        with self.store.atomic():
+            if self._latest(key)[1] != 'waiting':
+                raise ValueError('A completed unsuccessful search is required')
+            current = self.watch(*key)
+            if current['status'] != 'waiting':
+                raise ValueError('Refresh saved evidence before recording a request')
+            if current['requested_at'] is None:
+                now = self.clock()
+                self.db.execute('UPDATE watches SET requested_at=? WHERE album_id=? AND territory=?', (now, *key))
+                self._event(key, 'requested', now)
+            return self.get(*key)
+
+    def unwatch(self, album_id, territory):
+        key = album_id, territory.upper()
+        with self.store.atomic():
+            changed = self.db.execute('UPDATE watches SET active=0,next_check_at=NULL '
+                                      'WHERE album_id=? AND territory=? AND active=1', key)
+            if changed.rowcount:
+                self._event(key, 'unwatched', self.clock())
+            return self.get(*key)
+
+    def acknowledge(self, album_id, territory):
+        key = album_id, territory.upper()
+        with self.store.atomic():
+            current = self.get(*key)
+            if current and current['unread']:
+                now = self.clock()
+                self.db.execute('UPDATE watches SET acknowledged_at=? WHERE album_id=? AND territory=?',
+                                (now, *key))
+                self._event(key, 'acknowledged', now)
+            return self.get(*key)
+
+    def refresh(self):
+        """Apply newer saved decisions only. Reopening the portal never moves a deadline."""
+        changed = 0
+        with self.store.atomic():
+            for entry in self.entries():
+                key = entry['album_id'], entry['territory']
+                sid, status, checked = self._latest(key)
+                if sid == entry['snapshot_id'] and VERSION == entry['version']:
+                    continue
+                now = self.clock()
+                # Inconclusive results cannot reset the notification for a known appearance.
+                notified, ack = entry['notified_at'], entry['acknowledged_at']
+                if status == 'waiting':
+                    notified = ack = None
+                event = 'refreshed'
+                if status == 'available' and entry['status'] != 'available' and notified is None:
+                    notified, event = now, 'available'
+                self.db.execute("""
+                    UPDATE watches SET snapshot_id=?,version=?,status=?,checked_at=?,next_check_at=?,
+                        notified_at=?,acknowledged_at=? WHERE album_id=? AND territory=?""",
+                    (sid, VERSION, status, checked, self._deadline(status, now), notified, ack, *key))
+                self._event(key, event, now)
+                changed += 1
+        return changed
+
+    def defer(self, until_ms):
+        """Record the shared provider cooldown without shortening an existing pause."""
+        if type(until_ms) is not int or until_ms < 0:
+            raise ValueError('Invalid cooldown')
+        self.db.execute("""INSERT INTO catalog_cooldown VALUES (1,?)
+                           ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)""", (until_ms,))
+
+    def failed(self, album_id, territory):
+        key = album_id, territory.upper()
+        with self.store.atomic():
+            now = self.clock()
+            changed = self.db.execute("""
+                UPDATE watches SET status='error',next_check_at=?
+                WHERE album_id=? AND territory=? AND active=1 AND status NOT IN ('paused','available')""",
+                (now + min(3600000, self.interval), *key))
+            if changed.rowcount:
+                self._event(key, 'error', now)
+            return self.get(*key)
+
+    def due(self, discovery=()):
+        """Dry-run a unified queue of (album_id, territory) keys. Never perform a lookup."""
+        now = self.clock()
+        if self.db.execute('SELECT 1 FROM catalog_cooldown WHERE until_ms>?', (now,)).fetchone():
+            return []
+        keys = {(album, country.upper()) for album, country in discovery}
+        for entry in self.entries():
+            if entry['next_check_at'] is not None and entry['next_check_at'] <= now:
+                keys.add((entry['album_id'], entry['territory']))
+        return [key for key in sorted(keys) if self._latest(key)[1] != 'paused']

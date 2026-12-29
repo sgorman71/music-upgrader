@@ -1,0 +1,29 @@
+:root {color-scheme:light;--bg:#f4f6f3;--panel:white;--ink:#172a25;--muted:#50645b;--accent:#006747;--line:#d6e1da}
+{% macro dark() %}color-scheme:dark;--bg:#0f1715;--panel:#192420;--ink:#edf5ef;--muted:#afc2bb;--accent:#9be7b6;--line:#354740{% endmacro %}
+[data-theme=dark] { {{ dark() }} }
+@media(prefers-color-scheme:dark){[data-theme=system] { {{ dark() }} }}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui;overflow-wrap:anywhere}
+.wrap {width:min(94%,960px);margin:auto}
+header {background:var(--panel);border-bottom:1px solid var(--line)}
+header .wrap,nav,form,.line {display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+header .wrap {padding:1rem 0}
+nav {margin-left:auto;gap:clamp(.6rem,2vw,1.5rem)}
+nav a {color:var(--muted);text-decoration:none}
+a,summary,nav a[aria-current] {color:var(--accent);text-underline-offset:.3em;cursor:pointer}
+nav a[aria-current],a:hover {text-decoration:underline}
+main {padding:2rem 0 5rem}
+h1 {font-size:clamp(2rem,5vw,3rem);letter-spacing:-.045em;margin:.25em 0;line-height:1.15}
+h2 {font-size:1.2rem;margin:0}
+article {background:var(--panel);border:1px solid var(--line);padding:1.1rem;border-radius:14px;margin:.7rem 0}
+.line {justify-content:space-between}
+small {display:block;color:var(--muted);margin-top:.2rem}
+form,details {margin:1rem 0}
+button,select,input {font:inherit;padding:.6rem;border:1px solid var(--line);border-radius:.6rem;background:var(--panel);color:inherit;max-width:100%}
+button {background:var(--accent);color:var(--bg);font-weight:650;cursor:pointer;padding-inline:1rem}
+.filter input {flex:1 1 18rem;min-width:0}
+hr,.pair {border:0;border-top:1px solid var(--line);margin-top:1rem}
+.pair {display:grid;grid-template-columns:1fr 1fr;gap:1rem;padding-top:.5rem}
+:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
+@media(max-width:620px){nav {width:100%;font-size:.85rem;justify-content:space-between}.filter>* {width:100%}.line {gap:.45rem}}
+.skip:not(:focus) {position:absolute;left:-10000px}

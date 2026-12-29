@@ -6,7 +6,7 @@ Automatic edition matching, candidate discovery and periodic catalog rechecks pr
 
 ## Offline discovery experiment
 
-The v2 experiment imports a private, sanitized archive into a separate SQLite evidence store and replays decisions offline. It has no live provider or scheduler entry point. See [Offline benchmark](docs/offline-benchmark.md) for inputs, replay instructions and limitations.
+The v2 experiment imports a private, sanitized archive into a separate SQLite evidence store and replays decisions offline. The local watchlist and portal run on a disposable database copy. No live providers or background jobs run. See [Offline benchmark](docs/offline-benchmark.md) for inputs, replay instructions and limitations.
 
 ## Documentation
 

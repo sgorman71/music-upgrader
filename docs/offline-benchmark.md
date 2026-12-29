@@ -44,3 +44,20 @@ These commands run locally with Python socket events blocked. The store checks t
 - Replay processes all stored snapshots, including historical ones. Its totals count observations. Load totals describe that input batch. Neither operation starts a scheduler or contacts Lidarr or Tidarr.
 
 Storage preserves what the archive contains. A completed historical search with an abbreviated list is still incomplete for replay. This offline experiment does not reconstruct missing candidates, refresh the catalog or submit watchlist requests.
+
+## Local discovery portal
+
+Use the existing Python environment with the locked dependencies. Stop writers before copying a closed v2 evidence database. Choose a new private destination. Keep this working copy for watch history and never replace it with a fresh export.
+
+```sh
+umask 077
+cp -n ../inbox/phase-three/evidence.sqlite ../inbox/phase-four-portal.sqlite
+PYTHONPATH=src python3 scripts/offline-portal.py --db ../inbox/phase-four-portal.sqlite
+```
+
+Open http://127.0.0.1:8794 on your own computer. Stop with Ctrl+C. The preview binds to loopback, blocks outbound connections and accepts only local host names. Use it on a trusted single-user machine. Do not expose it through a proxy.
+
+- Upgrades shows potential improvements from catalog labels. Library shows the latest decision in each territory. Review track pairings and version warnings on an album page.
+- Watch an album without submitting anything. After a completed unsuccessful search you may separately confirm an external request. Stopping a watch retains its history.
+- To update saved evidence, stop the preview, load another approved sanitized archive into the working copy using the offline loader and restart. Startup reconciles watches. New availability appears once even if quality stays the same. A seven-day interval and shared cooldown determine due work offline. No timer contacts a provider. The 24-bit ceiling pauses checks.
+- Settings stores the appearance preference in a local browser cookie. Optional startup flags `--tidarr-edition` and `--tidarr-search` take trusted HTTP(S) URL templates containing `{id}` or `{query}`. Configure only supported routes without credentials. The edition link takes precedence. Following a configured link leaves the preview and may initiate a lookup. Leave both flags unset for offline work.

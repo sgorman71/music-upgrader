@@ -1,0 +1,81 @@
+"""Local-only portal exercises using synthetic evidence."""
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from music_upgrader.offline_store import EvidenceStore
+from music_upgrader.offline_portal import create_portal
+from music_upgrader.offline_watch import Watchlist
+from test_offline_store import library, candidate
+
+
+class PortalTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'portal.sqlite'
+        self.store = self.enterContext(EvidenceStore(self.path))
+        self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Network')))
+        self.app = create_portal(self.path, 'https://example.invalid/search?q={query}')
+        self.app.testing = True
+        self.client = self.app.test_client()
+
+    def save(self, items=(), complete=True, **fields):
+        return self.store.ingest(dict(library(), **fields), items, territory='US',
+                                 search_complete=complete)['snapshot_id']
+
+    def test_confirm_and_watch_are_separate(self):
+        sid = self.save()
+        path = '/watch/' + sid
+        page = self.client.get('/album/' + sid).text
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        self.assertEqual(self.client.post(path + '/watch').status_code, 403)
+        data = {'csrf': csrf}
+        self.assertEqual(self.client.post(path + '/watch', data=data).status_code, 303)
+        watches = Watchlist(self.store)
+        self.assertIsNone(watches.get(1, 'US')['requested_at'])
+        self.assertEqual(self.client.post(path + '/confirm', data=data).status_code, 400)
+        data['submitted'] = 'yes'
+        self.assertEqual(self.client.post(path + '/confirm', data=data).status_code, 303)
+        self.assertIsNotNone(watches.get(1, 'US')['requested_at'])
+        self.assertIn('Waiting', self.client.get('/watchlist').text)
+        self.save([candidate(4, catalog_quality='LOSSLESS')], observed_at=3000)
+        watches.refresh()
+        page = self.client.get('/watchlist').text
+        self.assertIn('Newly available', page)
+        self.assertIn('Matched · no upgrade', page)
+        self.assertEqual(self.client.post(path + '/read', data=data).status_code, 303)
+        self.assertNotIn('Newly available', self.client.get('/watchlist').text)
+
+    def test_recommendation_and_handoff(self):
+        sid = self.save([candidate(4)])
+        page = self.client.get('/').text
+        for text in ['16-bit FLAC', 'Potential hi-res upgrade', '1 of 1', 'Band%20Record']:
+            self.assertIn(text, page)
+        other = create_portal(self.path, edition='https://example.invalid/a/{id}')
+        self.assertIn('/a/4', other.test_client().get('/album/' + sid).text)
+        with self.assertRaises(ValueError):
+            create_portal(self.path, 'javascript:{query}')
+
+    def test_incomplete_history_theme_and_boundaries(self):
+        sid = self.save(complete=False, title='<script>long</script>' * 10)
+        page = self.client.get('/album/' + sid).text
+        self.assertIn('Incomplete evidence', page)
+        self.assertNotIn('Record request', page)
+        self.assertNotIn('<script>', page)
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        for theme in ('dark', 'light', 'system'):
+            self.client.post('/settings', data={'csrf': csrf, 'theme': theme})
+            self.assertIn('data-theme="' + theme + '"', self.client.get('/library').text)
+        self.assertEqual(self.client.get('/', headers={'Host': 'evil.invalid'}).status_code, 400)
+        for path in ['/plans', '/download', '/import', '/verify', '/api']:
+            self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_pagination_and_filter(self):
+        for i in range(32):
+            self.save(id=i+1, title=f'Album {i:02d}')
+        self.assertEqual(self.client.get('/library').text.count('<article>'), 30)
+        self.assertEqual(self.client.get('/library?page=2').text.count('<article>'), 2)
+        self.assertEqual(self.client.get('/library?q=album+22').text.count('<article>'), 1)
