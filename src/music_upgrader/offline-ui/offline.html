@@ -58,7 +58,7 @@
 {% endmacro %}
 {% macro discovery() %}
 <section class="coverage">
-<div class="line"><strong>Discovery · {{ coverage.state }}</strong><a href="/settings">Settings</a></div>
+<div class="line"><strong>Discovery · {{ coverage.state }}</strong>{% if view != 'settings' %}<a href="/settings">Settings</a>{% endif %}</div>
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }}</p>{% endif %}
 <p>{{ coverage.total }} albums{{ ' · Last known inventory' if not coverage.inventory_current }} · {{ coverage.checked }} checked · {{ coverage.ceiling }} at 24-bit FLAC</p>
 {% if coverage.total %}<progress aria-label="Assessed or at quality ceiling" max="{{ coverage.total }}" value="{{ coverage.checked + coverage.ceiling }}"></progress>{% endif %}
@@ -95,6 +95,7 @@
 {% set lib=data.library %}{% set d=data.decision %}
 <a href="/library">← Library</a>
 <h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {{ quality(lib) }}</p>
+{% if request.args.get('stopped') and watch and not watch.active %}<p role="status">Stopped watching. Routine library checks continue.</p>{% endif %}
 {% if request.args.get('changed') %}<p role="alert">This comparison changed. Review the latest evidence before deciding again.</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Decision saved. <a href="/">Upgrades</a> · <a href="/review">Review queue</a></p>{% endif %}
 <article>
@@ -165,7 +166,7 @@
 {% else %}<p>Saved evidence only · Live checks off</p>{% endif %}
 <p>Watch interval · {% if g.watch.enabled %}{{ g.watch.interval // 3600000 }} hours{% else %}Off{% endif %}</p><p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
 <small>{{ version }}</small></article>
-{% if v2_runtime %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>{% endif %}
+{% if v2_runtime and not config.NO_PASSWORD %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>{% endif %}
 {% else %}
 {% if view=='library' %}
 <form class="filter"><input aria-label="Artist or album" placeholder="Artist or album" name="q" value="{{ q }}">

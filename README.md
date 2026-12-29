@@ -1,6 +1,6 @@
 # Music Upgrader
 
-For the discovery-only service use the [v2 runtime and cutover guide](docs/v2-service.md). Build with Dockerfile.v2. The default Dockerfile and following coordinator instructions still describe v1.
+For the discovery-only service use the [v2 runtime and cutover guide](docs/v2-service.md). Build with Dockerfile.v2. Password protection defaults to on. Only use `--no-password` on a trusted private network. The default Dockerfile and following coordinator instructions still describe v1.
 
 Start with **Upgrades** for better catalog editions and **Review** for recordings that need a decision. **Watchlist** tracks requests and missing releases. Library holds all saved assessments. The discovery summary shows coverage and provider limits. See the [workflow guide](docs/v2-service.md#daily-use).
 

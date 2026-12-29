@@ -48,11 +48,11 @@ def prepare_database(database):
                 store.replay(sid)
 
 
-def create_app(database, *, password_hash, session_secret, trusted_hosts=(), search=None,
+def create_app(database, *, password_hash=None, no_password=False, session_secret, trusted_hosts=(), search=None,
                edition=None, secure_cookie=False, sync_config=None):
     if len(session_secret) < 32:
         raise ValueError('Session secret must have at least 32 characters')
-    password = PasswordStore(Path(database).with_name('admin-password-hash'), password_hash)
+    password = None if no_password else PasswordStore(Path(database).with_name('admin-password-hash'), password_hash)
     prepare_database(database)
     if sync_config and sync_config.enabled:
         from .v2_sync import initialize_sync
@@ -68,7 +68,7 @@ def create_app(database, *, password_hash, session_secret, trusted_hosts=(), sea
             SESSION_COOKIE_HTTPONLY=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
             SESSION_REFRESH_EACH_REQUEST=False, MAX_CONTENT_LENGTH=16384,
             TRUSTED_HOSTS=['localhost', '127.0.0.1', *trusted_hosts],
-            SYNC_CONFIG=sync_config)
+            NO_PASSWORD=no_password, SYNC_CONFIG=sync_config)
         app.jinja_env.globals.update(v2_runtime=True)
         # The portal CSRF token is private to this process and authenticated pages.
         generation = secrets.token_hex(32)
@@ -77,10 +77,10 @@ def create_app(database, *, password_hash, session_secret, trusted_hosts=(), sea
         def authenticate():
             if request.routing_exception is not None:
                 raise request.routing_exception
-            if request.endpoint in ('health', 'ready', 'login', 'favicon'):
+            if no_password or request.endpoint in ('health', 'ready', 'login', 'favicon'):
                 return
             if session.get('owner') != generation:
-                if request.method not in ('GET', 'HEAD'):
+                if request.method not in ('GET', 'HEAD') and 'owner' not in session:
                     abort(403)
                 return redirect('/login', 303)
 
@@ -97,6 +97,8 @@ def create_app(database, *, password_hash, session_secret, trusted_hosts=(), sea
 
         @app.route('/login', methods=['GET', 'POST'])
         def login():
+            if no_password:
+                return redirect('/', 303)
             csrf = session.setdefault('login_csrf', secrets.token_hex(32))
             if request.method == 'GET':
                 return render_template('login-v2.html', login_csrf=csrf)
@@ -118,6 +120,8 @@ def create_app(database, *, password_hash, session_secret, trusted_hosts=(), sea
 
         @app.post('/logout')
         def logout():
+            if no_password:
+                return redirect('/', 303)
             session.clear()
             return redirect('/login', 303)
 
@@ -131,6 +135,7 @@ def arguments(argv=None):
     parser.add_argument('--port', type=int, default=8787)
     parser.add_argument('--trusted-host', action='append', default=[])
     parser.add_argument('--secure-cookie', action='store_true')
+    parser.add_argument('--no-password', action='store_true', help='Allow anyone with network access to manage the portal')
     parser.add_argument('--admin-password-hash-file', type=Path, default=Path('/run/secrets/admin-password-hash'))
     parser.add_argument('--session-secret-file', type=Path, default=Path('/run/secrets/session-secret'))
     parser.add_argument('--tidarr-search')
@@ -162,7 +167,8 @@ def main():
                                 tidarr_key=read_secret(args.tidarr_api_key_file) if args.tidarr_api_key_file else '',
                                 territory=args.territory, lidarr_limit=args.lidarr_limit,
                                 tidarr_limit=args.tidarr_limit, rolling_24h=args.rolling_24h, enabled=True)
-        app = create_app(args.database, password_hash=read_secret(args.admin_password_hash_file),
+        app = create_app(args.database, no_password=args.no_password,
+                         password_hash=None if args.no_password else read_secret(args.admin_password_hash_file),
                          session_secret=read_secret(args.session_secret_file), trusted_hosts=args.trusted_host,
                          secure_cookie=args.secure_cookie, search=args.tidarr_search,
                          edition=args.tidarr_edition, sync_config=config)

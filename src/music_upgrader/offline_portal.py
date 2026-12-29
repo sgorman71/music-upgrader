@@ -5,7 +5,7 @@ from pathlib import Path
 import secrets
 from urllib.parse import quote, urlsplit
 
-from flask import Flask, abort, g, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .offline_store import EvidenceStore, VERSION
@@ -81,12 +81,27 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     def favicon():
         return send_file(Path(app.root_path) / 'offline-ui' / 'favicon.svg', mimetype='image/svg+xml')
 
+    @app.context_processor
+    def form_context():
+        return {'csrf': g.get('csrf', token)}
+
+    @app.errorhandler(403)
+    def stale_form(error):
+        sid = (request.view_args or {}).get('sid')
+        target = url_for('detail', sid=sid) if sid else '/settings' if request.path.startswith('/settings') else '/'
+        return render_template_string('''<!doctype html><title>Refresh required</title>
+            <h1>This form could not be verified</h1><p>No changes were made.</p>
+            <a href="{{ target }}">Reload the page and try again</a>''', target=target), 403
+
     @app.before_request
     def begin():
         # The sign-in form has a separate, per-session token.
         if request.endpoint in ('login', 'health', 'favicon'):
             return
-        if request.method == 'POST' and request.form.get('csrf') != token:
+        g.csrf = token
+        if app.config.get('NO_PASSWORD') and request.endpoint != 'ready':
+            g.csrf = session.setdefault('form_token', secrets.token_hex(32))
+        if request.method == 'POST' and request.form.get('csrf') != g.csrf:
             abort(403)
         g.store = EvidenceStore(path)
         g.watch = Watchlist(g.store)
@@ -263,7 +278,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             abort(404)
         except ValueError:
             abort(409)
-        return redirect(url_for('detail', sid=sid), 303)
+        return redirect(url_for('detail', sid=sid, stopped=1 if action == 'stop' else None), 303)
 
     return app
 

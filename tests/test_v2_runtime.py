@@ -25,6 +25,36 @@ class RuntimeTests(unittest.TestCase):
                              session_secret=secrets.token_urlsafe(48))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Network')))
 
+    def test_private_network_forms_and_settings(self):
+        from music_upgrader.offline_watch import Watchlist
+
+        def browser():
+            return create_app(self.database, no_password=True,
+                              session_secret=self.settings['session_secret']).test_client()
+
+        first = browser()
+        with EvidenceStore(self.database) as store:
+            sid = store.ingest(library(), [], territory='US', search_complete=True)['snapshot_id']
+            Watchlist(store).watch(1, 'US')
+        self.assertEqual(first.get('/').status_code, 200)
+        self.assertEqual(first.get('/login').location, '/')
+        settings = first.get('/settings').text
+        self.assertNotIn('Sign out', settings)
+        self.assertNotIn('<a href="/settings">Settings</a>', settings)
+        page = first.get('/album/' + sid).text
+        token = re.search('name="csrf" value="([^"]+)"', page)[1]
+        path = '/watch/' + sid + '/stop'
+        second = browser()
+        for data in ({}, {'csrf': 'expired'}, {'csrf': token}):
+            response = second.post(path, data=data)
+            self.assertEqual(response.status_code, 403)
+            self.assertIn('No changes were made', response.text)
+        self.assertIn('Stop watching', second.get('/album/' + sid).text)
+        second.set_cookie('upgrader_v2', first.get_cookie('upgrader_v2').value)
+        result = second.post(path, data={'csrf': token}, follow_redirects=True)
+        self.assertIn('Stopped watching.', result.text)
+        self.assertNotIn('Stop watching', result.text)
+
     def client(self):
         app = create_app(self.database, **self.settings)
         app.testing = True

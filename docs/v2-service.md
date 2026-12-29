@@ -2,6 +2,10 @@
 
 The v2 image runs one authenticated portal and an optional read-only scheduler. It owns a separate SQLite file. Lidarr owns library management, Tidarr provides the catalog and handles downloads, and Music Audit handles file verification and repairs. The v1 CLI, planning, acquisition and import APIs are absent from this image.
 
+## Password-free private access
+
+With `--no-password`, anyone who can reach the portal can change watches, decisions and settings. Keep the listener on a trusted private network. The password hash is ignored. Keep the session secret stable for browser-specific form protection across restarts. If a form expires, reopen the page and repeat the action. Remove the flag to restore password authentication with the configured hash.
+
 ## Daily use
 
 Upgrades compares your files with catalog quality. Open the edition in Tidarr to download it, or keep your current copy to hide that offer. A click never confirms an import. After Lidarr reports a library change, discovery reevaluates file quality. Verified 24-bit FLAC albums skip catalog work.
