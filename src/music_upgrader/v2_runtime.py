@@ -144,8 +144,8 @@ def arguments(argv=None):
         parser.add_argument(f'--{service}-limit', type=int, default=0)
     args = parser.parse_args(argv)
     if args.enable_sync and not (args.lidarr_url and args.tidarr_url and args.lidarr_api_key_file
-                                 and args.lidarr_limit > 0 and args.tidarr_limit > 0):
-        parser.error('Sync requires both origins, a Lidarr key file and positive request limits')
+                                 and args.tidarr_limit > 0):
+        parser.error('Sync requires both origins, a Lidarr key file and a positive Tidarr limit')
     return args
 
 

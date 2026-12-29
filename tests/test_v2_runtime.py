@@ -107,6 +107,10 @@ class RuntimeTests(unittest.TestCase):
 
     def test_default_off_and_owner_only_files(self):
         self.assertFalse(arguments([]).enable_sync)
+        args = arguments(['--enable-sync', '--lidarr-url', 'http://library.invalid',
+                          '--tidarr-url', 'http://catalog.invalid', '--lidarr-api-key-file', 'key',
+                          '--tidarr-limit', '500', '--rolling-24h'])
+        self.assertEqual((args.lidarr_limit, args.tidarr_limit), (0, 500))
         self.assertFalse(arguments([]).rolling_24h)
         self.assertTrue(arguments(['--rolling-24h']).rolling_24h)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
@@ -128,6 +132,8 @@ class RuntimeTests(unittest.TestCase):
         self.login(client)
         page = client.get('/settings').text
         self.assertIn('Resume', page)
+        self.assertIn('Lidarr 0 (unlimited)', page)
+        self.assertIn('Tidarr 0 of 3', page)
         token = re.search('name="csrf" value="([^"]+)"', page)[1]
         for action in ('resume', 'pause'):
             self.assertEqual(client.post('/settings/discovery', data={'action': action}).status_code, 403)

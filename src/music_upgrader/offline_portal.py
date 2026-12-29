@@ -186,7 +186,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             from .v2_sync import progress, status as sync_status
             coverage = progress(g.store, cfg)
             if cfg and cfg.enabled:
-                sync = dict(sync_status(g.store, cfg), lidarr_limit=cfg.lidarr_limit,
+                sync = dict(sync_status(g.store, cfg),
                             tidarr_limit=cfg.tidarr_limit)
         return render_template('offline.html', view=view, rows=rows[:30], more=len(rows)>30, sync=sync,
                                coverage=coverage, watching=g.store._db.execute('SELECT count(*) FROM watches WHERE active=1').fetchone()[0], counts=counts, q=q, status=status, page=page)

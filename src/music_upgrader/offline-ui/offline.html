@@ -155,10 +155,11 @@
 <article><h2>Discovery</h2>
 {% if sync %}
 <p>{{ 'Paused' if sync.paused else sync.state|replace('_',' ')|capitalize }} · Last sync {{ sync.last_sync|utc }}</p>
-{% if sync.state in ('batch_wait','cooldown') %}<p>Next allowed check · {{ [sync.batch_until,sync.until_ms]|max|utc }}</p>{% endif %}
-{% if sync.albums_per_batch %}<p>Catalog checks · {{ sync.request_spacing_seconds }} seconds apart · Up to {{ sync.albums_per_batch }} albums or {{ sync.requests_per_batch }} requests per batch</p>
+{% if sync.state in ('batch_wait','cooldown') %}<p>Next Tidarr check · {{ [sync.batch_until,sync.until_ms]|max|utc }}</p>{% endif %}
+{% if sync.albums_per_batch %}<p>Tidarr checks · {{ sync.request_spacing_seconds }} seconds apart · Up to {{ sync.albums_per_batch }} albums or {{ sync.requests_per_batch }} requests per batch</p>
 <p>Between batches · {{ sync.wait_min_minutes }}–{{ sync.wait_max_minutes }} minutes · Recheck after {{ sync.recheck_days }} days</p>{% endif %}
-<p>Requests used{{ " in 24 hours" if sync.rolling_24h }} · Lidarr {{ sync.lidarr_used }} of {{ sync.lidarr_limit }} · Tidarr {{ sync.tidarr_used }} of {{ sync.tidarr_limit }}</p>
+<p>Lidarr · {{ sync.prepared }} albums prepared for Tidarr</p>
+<p>Requests used{{ " in 24 hours" if sync.rolling_24h }} · Lidarr {{ sync.lidarr_used }} (unlimited) · Tidarr {{ sync.tidarr_used }} of {{ sync.tidarr_limit }}</p>
 <form method="post" action="/settings/discovery"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="{{ 'resume' if sync.paused else 'pause' }}">{{ 'Resume' if sync.paused else 'Pause' }} discovery</button></form>
 {% else %}<p>Saved evidence only · Live checks off</p>{% endif %}

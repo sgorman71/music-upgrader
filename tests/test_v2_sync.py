@@ -194,14 +194,59 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.scheduler.tick(), 'running')
         self.assertEqual(self.latest()['decision']['status'], 'recommend')
 
-    def test_budget_stop_spends_no_new_lidarr_reads_when_cache_expires(self):
+    def test_catalog_budget_allows_inventory_without_repeating_album_reads(self):
         self.config = replace(self.config, tidarr_limit=1)
         self.restart()
         self.assertEqual(self.start(), 'budget')
         self.now += DAY
         self.restart()
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.calls[5:], ['/api/v1/album'])
         self.assertEqual(self.scheduler.tick(), 'budget')
-        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(len(self.calls), 6)
+
+    def test_batch_delay_prepares_local_album_and_reuses_it_after_restart(self):
+        self.config = replace(self.config, lidarr_limit=1, rolling_24h=True)
+        self.apply_policy()
+        db = self.store._db
+        db.execute('UPDATE sync_batch SET until_ms=?', (self.now + HOUR,))
+        db.execute('UPDATE sync_state SET next_read=?', (self.now + HOUR,))
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.times, [1000]*4)
+        self.assertEqual(self.scheduler.tick(), 'batch_wait')
+        self.assertEqual(self.store.counts()['snapshots'], 0)
+        self.assertEqual(status(self.store, self.config, now=self.now)['prepared'], 1)
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'batch_wait')
+        self.now += HOUR
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.times[4:], [1000+HOUR, 9000+HOUR, 17000+HOUR])
+        self.assertEqual(status(self.store)['lidarr_used'], 4)
+        self.assertEqual(status(self.store)['prepared'], 0)
+
+    def test_catalog_cooldown_does_not_block_quality_ceiling(self):
+        self.scheduler.watch.defer(self.now + DAY)
+        self.provider = fixtures(24)
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.latest()['decision']['status'], 'ceiling')
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.scheduler.tick(), 'cooldown')
+        self.assertEqual(status(self.store)['tidarr_used'], 0)
+
+    def test_catalog_spacing_leaves_time_for_library_work(self):
+        self.store._db.execute('UPDATE sync_batch SET next_catalog=?', (self.now+8000,))
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.times, [1000]*4)
+        self.assertEqual(status(self.store)['prepared'], 1)
+
+    def test_exhausted_catalog_still_queues_lidarr_work(self):
+        self.config = replace(self.config, tidarr_limit=1)
+        self.restart()
+        self.store._db.execute('UPDATE sync_state SET tidarr_used=1')
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.scheduler.tick(), 'budget')
+        self.assertEqual(self.times, [1000]*4)
+        self.assertEqual(status(self.store)['tidarr_used'], 1)
 
     def seed(self, aid=1, bits=16, **overrides):
         prior = dict(id=aid, artist='Band', title='Record', artist_id=2,
@@ -476,10 +521,10 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.report()['next_run'], first + DAY)
         self.now = first + DAY - 1
         self.restart()
+        self.assertEqual(self.scheduler.tick(), 'running')  # inventory during catalog wait
         self.assertEqual(self.scheduler.tick(), 'budget')
-        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(self.calls[6:], ['/api/v1/album'])
         self.now += 1
-        self.assertEqual(self.scheduler.tick(), 'running')  # inventory
         self.assertEqual(self.scheduler.tick(), 'running')  # continued edition
         self.assertEqual(self.latest()['decision']['selected_id'], 9)
         self.assertEqual(status(self.store)['tidarr_used'], 3)

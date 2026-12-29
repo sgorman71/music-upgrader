@@ -29,7 +29,7 @@ class SyncConfig:
     lidarr_key: str = field(repr=False)
     tidarr_key: str = field(default='', repr=False)
     territory: str = 'US'
-    lidarr_limit: int = 0
+    lidarr_limit: int = 0  # Accepted for compatibility only. Local reads are unmetered.
     tidarr_limit: int = 0
     enabled: bool = False
     rolling_24h: bool = False
@@ -76,6 +76,8 @@ def initialize_sync(store):
         db.execute("""CREATE TABLE IF NOT EXISTS sync_steps(
             territory TEXT, album_id INTEGER, step TEXT, payload TEXT NOT NULL,
             PRIMARY KEY(territory,album_id,step))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS library_backoff(
+            id INTEGER PRIMARY KEY CHECK(id=1), until_ms INTEGER NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS sync_charges(
             provider TEXT, at INTEGER, attempts INTEGER NOT NULL, PRIMARY KEY(provider,at))""")
         db.execute("""CREATE TABLE IF NOT EXISTS sync_budget(
@@ -228,25 +230,24 @@ def progress(store, config=None, *, now=None):
         resume = max(info['until_ms'], info['batch_until'], read, now)
         next_run = max(resume, min(due, next_run) if next_run is not None else due)
         state, blocker = raw.replace('_', ' ').capitalize(), None
-        exhausted = [name.title() for name in ('lidarr', 'tidarr')
-                     if info[name+'_used'] >= getattr(config, name+'_limit')]
+        exhausted = info['tidarr_used'] >= config.tidarr_limit
         if raw == 'authentication':
             state, blocker, next_run = 'Authentication failed', 'Check provider access before resuming.', None
         elif info['paused']:
             state, blocker, next_run = 'Paused', 'Resume discovery in Settings.', None
         elif exhausted:
             state = 'Budget exhausted'
-            blocker = ' and '.join(exhausted) + ' limit reached. '
+            blocker = 'Tidarr limit reached. Lidarr can still prepare albums. '
             if config.rolling_24h:
-                blocker += 'Discovery resumes as attempts leave the 24-hour window.'
+                blocker += 'Catalog checks resume as attempts leave the 24-hour window.'
                 next_run = max(resume, info['budget_due'] or now)
             else:
                 blocker += 'Cumulative limits do not reset automatically.'
                 next_run = None
         elif info['until_ms'] > now:
-            state, blocker = 'Cooldown', 'Waiting for the provider retry window.'
+            state, blocker = 'Cooldown', 'Tidarr is cooling down. Lidarr can still prepare albums.'
         elif info['batch_until'] > now:
-            state, blocker = 'Batch wait', 'Waiting between request batches.'
+            state, blocker = 'Batch wait', 'Tidarr is between batches. Lidarr can still prepare albums.'
         elif failed or raw == 'error':
             state, blocker = 'Retrying', 'The latest inventory failed.' if failed else 'A lookup failed. Retry queued.'
         elif held:
@@ -275,10 +276,13 @@ def status(store, config=None, *, now=None):
     lidarr, tidarr, budget_due = row[1], row[2], None
     if rolling and store._db.execute('SELECT rolling FROM sync_budget').fetchone() == (1,):
         now = time.time_ns() // 1000000 if now is None else now
-        lidarr, first = _window(store._db, 'lidarr', config.lidarr_limit, now)
+        lidarr = store._db.execute('SELECT coalesce(sum(attempts),0) FROM sync_charges WHERE provider=? AND at>?',
+                                  ('lidarr', now - DAY)).fetchone()[0]
         tidarr, second = _window(store._db, 'tidarr', config.tidarr_limit, now)
-        budget_due = max(first or 0, second or 0) or None
-    return dict(_policy(store._db), rolling_24h=rolling, budget_due=budget_due, batch_albums=albums, batch_requests=requests, batch_until=until,
+        budget_due = second
+    prepared = store._db.execute("SELECT count(*) FROM sync_steps WHERE step='library_ready' AND territory=?",
+                                 (config.territory.upper() if config else 'US',)).fetchone()[0]
+    return dict(_policy(store._db), prepared=prepared, rolling_24h=rolling, budget_due=budget_due, batch_albums=albums, batch_requests=requests, batch_until=until,
                 paused=bool(row[0]), lidarr_used=lidarr, tidarr_used=tidarr, last_sync=row[3],
                 state='paused' if row[0] else row[4].replace('budget_', 'budget '), until_ms=delay)
 
@@ -365,8 +369,21 @@ class Scheduler:
         if (not self.config.enabled or self.stop.is_set()
                 or self.db.execute('SELECT paused FROM sync_state').fetchone()[0]):
             raise _Stop('paused')
+
+    def _catalog_block(self):
+        now = self.now()
         if self.db.execute('SELECT 1 FROM catalog_cooldown WHERE until_ms>?', (self.now(),)).fetchone():
-            raise _Stop('cooldown')
+            return 'cooldown'
+        try:
+            self._check_batch()
+        except _Stop as exc:
+            return str(exc)
+        limit = self.config.tidarr_limit
+        if self.config.rolling_24h:
+            used, _ = _window(self.db, 'tidarr', limit, now)
+        else:
+            used = self.db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0]
+        return 'budget_tidarr' if used >= limit else None
 
     def _check_batch(self):
         if not self.policy['requests_per_batch']:
@@ -394,34 +411,39 @@ class Scheduler:
 
     def _request(self, provider, fetch):
         self._gate()
-        self._check_batch()
-        deadline = self.db.execute('SELECT next_read FROM sync_state').fetchone()[0]
-        if provider == 'tidarr':
-            deadline = max(deadline, self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0])
-        delay = deadline - self.now()
-        if delay > max(1000, self.spacing):
-            raise _Stop('cooldown')
-        if delay > 0:
-            self.stop.wait(delay / 1000)
-        self._gate()
+        catalog = provider == 'tidarr'
+        if catalog:
+            block = self._catalog_block()
+            if block:
+                raise _Stop(block)
+            deadline = self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0]
+            delay = deadline - self.now()
+            if delay > max(1000, self.spacing):
+                raise _Stop('cooldown')
+            if delay > 0:
+                if self._next(prepare=True, peek=True):
+                    raise _Stop('spacing')
+                self.stop.wait(delay / 1000)
+            self._gate()
+        elif self.db.execute('SELECT 1 FROM library_backoff WHERE until_ms>?', (self.now(),)).fetchone():
+            raise _Stop('library_retry')
         # Charge before dispatch, including on timeout, HTTP errors or process termination.
-        limit = getattr(self.config, provider + '_limit')
         field = 'lidarr_used' if provider == 'lidarr' else 'tidarr_used'
         with self.store.atomic():
-            ceiling = limit
             now = self.now()
             if self.config.rolling_24h:
-                used, _ = _window(self.db, provider, limit, now)
-                if used >= limit:
+                if catalog and _window(self.db, provider, self.config.tidarr_limit, now)[0] >= self.config.tidarr_limit:
                     raise _Stop('budget_' + provider)
                 self.db.execute('DELETE FROM sync_charges WHERE at<=?', (now - DAY,))
                 self.db.execute('''INSERT INTO sync_charges VALUES (?,?,1)
                                    ON CONFLICT(provider,at) DO UPDATE SET attempts=attempts+1''', (provider, now))
-                ceiling = WAIT_FOR_CHANGE  # retain independent cumulative counters for rollback
-            charged = self.db.execute(f"""UPDATE sync_state SET {field}={field}+1, next_read=?,state='running'
-                                          WHERE paused=0 AND {field}<?""", (now + 1000, ceiling))
+            elif catalog and self.db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0] >= self.config.tidarr_limit:
+                raise _Stop('budget_tidarr')
+            charged = self.db.execute(f"""UPDATE sync_state SET {field}={field}+1,
+                next_read=CASE WHEN ? THEN ? ELSE next_read END,state='running'
+                WHERE paused=0""", (catalog, now + 1000))
             if not charged.rowcount:
-                raise _Stop('budget_' + provider)
+                raise _Stop('paused')
             if provider == 'tidarr':
                 self.db.execute('UPDATE sync_batch SET next_catalog=?', (self.now() + self.spacing,))
                 self._batch_used(request=True)
@@ -435,14 +457,27 @@ class Scheduler:
                     level = self.db.execute('SELECT backoff_level FROM discovery_settings').fetchone()[0]
                     delay = max(delay, 90 * 60000 * 2 ** (level - 1))
                     self.db.execute('UPDATE sync_batch SET throttled=1')
-                self.watch.defer(self.now() + delay)
+                if catalog:
+                    self.watch.defer(self.now() + delay)
+                else:
+                    self._library_retry(delay)
+            if not catalog:
+                raise _Stop('library_retry') from None
             raise _Stop('cooldown') from None
         except AdapterError as exc:
             if exc.status in (401, 403):
                 self.db.execute("UPDATE sync_state SET paused=1,state='authentication'")
                 raise _Stop('authentication') from None
-            self.watch.defer(self.now() + 60000)
+            if catalog:
+                self._library_retry(60000)
+            else:
+                self._library_retry(60000)
             raise _Failure from None
+
+    def _library_retry(self, delay):
+        self.db.execute('''INSERT INTO library_backoff VALUES (1,?)
+            ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)''',
+                        (self.now() + delay,))
 
     def _cached(self, provider, key, fetch, project):
         self._gate()
@@ -574,14 +609,17 @@ class Scheduler:
         self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, aid))
         self.db.execute('DELETE FROM sync_jobs WHERE territory=? AND album_id=?', (self.country, aid))
 
-    def _next(self):
+    def _next(self, *, prepare=False, peek=False):
         now = self.now()
         turn, *served = self.db.execute('SELECT turn,initial,watch,ordinary FROM sync_cycle WHERE territory=?',
                                         (self.country,)).fetchone()
         best = {}
+        prepared = {aid for aid, in self.db.execute(
+            "SELECT album_id FROM sync_steps WHERE territory=? AND step='library_ready'",
+            (self.country,))} if prepare else set()
         for row in _work(self.db, self.country):
             due, watch = _timing(row, self.watch.enabled, self.watch.discovery_due)
-            if row['held'] or due > now:
+            if row['held'] or due > now or row['album_id'] in prepared:
                 continue
             outcome = json.loads(row['outcome'] or '{}')
             if watch is not None and watch <= now:
@@ -599,6 +637,8 @@ class Scheduler:
             slot = (turn + offset) % 4
             group = (0, 0, 1, 2)[slot]
             if group in best:
+                if peek:
+                    return True
                 column = ('initial', 'watch', 'ordinary')[group]
                 self.db.execute(f'UPDATE sync_cycle SET turn=?,{column}={column}+1 WHERE territory=?',
                                 ((slot + 1) % 4, self.country))
@@ -623,22 +663,19 @@ class Scheduler:
         aid = None
         try:
             self._gate()
-            # Once a cap interrupts a job, don't spend reads from the other provider
-            # on repeated refreshes of the same job as cached pages expire.
-            state, lidarr_used, tidarr_used, due = self.db.execute(
-                'SELECT state,lidarr_used,tidarr_used,inventory_due FROM sync_state').fetchone()
-            if self.config.rolling_24h:
-                lidarr_used, _ = _window(self.db, 'lidarr', self.config.lidarr_limit, self.now())
-                tidarr_used, _ = _window(self.db, 'tidarr', self.config.tidarr_limit, self.now())
-            if ((state == 'budget_lidarr' and lidarr_used >= self.config.lidarr_limit)
-                    or (state == 'budget_tidarr' and tidarr_used >= self.config.tidarr_limit)):
-                return 'budget'
-            self._check_batch()
+            due = self.db.execute('SELECT inventory_due FROM sync_state').fetchone()[0]
             first = self.db.execute('SELECT inventory FROM sync_cycle WHERE territory=?', (self.country,)).fetchone()[0]
             if first is None or due <= self.now():
                 self._inventory()
             else:
-                pending = self._next()
+                block = self._catalog_block()
+                spacing = self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0] > self.now()
+                pending = self._next(prepare=True) if block or spacing else None
+                preparing = pending is not None
+                if not preparing:
+                    if block:
+                        raise _Stop(block)
+                    pending = self._next()
                 if pending is None:
                     self._state('idle')
                     return 'idle'
@@ -649,6 +686,13 @@ class Scheduler:
                 candidates, meta = [], {}
                 gate = eligibility(library)
                 if gate == 'eligible':
+                    # The projected files and tracks already live in sync_steps.
+                    # This marker shares their completion and fingerprint invalidation.
+                    self.db.execute("INSERT OR IGNORE INTO sync_steps VALUES (?,?,'library_ready','1')",
+                                    (self.country, aid))
+                    if preparing:
+                        self._state('preparing_library')
+                        return 'running'
                     candidates, meta = collect(library, self.tidarr, self._catalog)
                 now = self.now()
                 with self.store.atomic():
@@ -681,7 +725,7 @@ class Scheduler:
             state = 'error'
             if aid is None:
                 self.db.execute('UPDATE sync_cycle SET failed=1 WHERE territory=?', (self.country,))
-                self.watch.defer(self.now() + 60000)
+                self._library_retry(60000)
             else:
                 with self.store.atomic():
                     self.watch.failed(aid, self.country)
@@ -689,6 +733,8 @@ class Scheduler:
         else:
             state = 'running'
         self._state(state)
+        if state == 'spacing':
+            return 'running'
         return 'budget' if state.startswith('budget_') else state
 
 
