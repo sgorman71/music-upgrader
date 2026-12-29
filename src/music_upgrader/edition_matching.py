@@ -11,10 +11,9 @@ def track_title(value):
 
 
 def match_editions(automation, source, library, suggested_id=None, *, fresh=False):
-    from .discovery import label
     query=library['artist']+' '+library['title']
     options = {'refresh': True} if fresh else {}
-    page={'items':[source.tidal_snapshot(suggested_id)],'total':1} if suggested_id else source.search_editions(query, **options)
+    page={'items':[source.tidal_snapshot(suggested_id, **({'refresh': True} if fresh or getattr(automation, '_refresh_match', False) else {}))],'total':1} if suggested_id else source.search_editions(query, **options)
     items=list(page['items']);total=page.get('total',len(items));pages=1;offset=len(items)
     complete=offset>=total
     while not suggested_id and not complete and pages<10:
@@ -22,49 +21,87 @@ def match_editions(automation, source, library, suggested_id=None, *, fresh=Fals
         previous_ids={item['id'] for item in items}
         if extra.get('total',total)!=total or not extra['items'] or any(item['id'] in previous_ids for item in extra['items']):break
         items.extend(extra['items']);offset+=len(extra['items']);complete=offset>=total
-    diagnostics={'search_total':total,'search_pages':pages,'search_complete':complete,'candidates':[]}
-    from .upgrade_potential import upgrade_potential, plausible_album
-    plausible=[item for item in items if plausible_album(library,item)]
-    qualities=[upgrade_potential(library.get('files',[]),item.get('catalog_quality')) for item in plausible]
-    potential='potential' if 'potential' in qualities else 'unknown' if 'unknown' in qualities or not plausible else 'none'
-    diagnostics['upgrade_potential']=potential
-    diagnostics['quality_evidence']=[{'id':item['id'],'artist':item['artist'],'title':item['title'],'catalog_quality':item.get('catalog_quality'),'upgrade_potential':quality} for item,quality in zip(plausible,qualities)]
-    if complete and potential=='none':
-        return {'state':'no_upgrade','reason':'No potential upgrade among plausible Tidal editions.','library':library,'upgrade_potential':'none','matching_diagnostics':diagnostics}
-    if complete and potential=='unknown' and plausible:
-        return {'state':'needs_review','reason':'Upgrade potential unknown; catalog quality does not establish an improvement over the library.','library':library,'upgrade_potential':'unknown','matching_diagnostics':diagnostics}
-    matches=[];seen=set()
-    for item in items:
-        if item['id'] in seen:continue
-        seen.add(item['id'])
-        candidate={'id':item['id'],'artist':item['artist'],'title':item['title'],'reasons':[]}
-        diagnostics['candidates'].append(candidate);reasons=candidate['reasons']
-        if label(item['title'])!=label(library['title']):reasons.append('Album title differs')
-        if label(item['artist'])!=label(library['artist']):reasons.append('Artist credit differs')
-        if reasons:continue
-        if upgrade_potential(library.get('files',[]),item.get('catalog_quality'))=='none':
-            reasons.append('No potential upgrade for this edition');continue
-        automation._lookup_stage='edition'
-        tidal=source.tidal_snapshot(item['id'],refresh=True) if fresh or getattr(automation,'_refresh_match',False) else source.tidal_snapshot(item['id'])
-        automation._lookup_stage='matching'
-        comparison=automation.planning.compare(library,tidal)
-        reasons.extend(comparison.get('blockers',comparison.get('issues',[])))
-        candidate['warnings']=comparison.get('warnings',[])
-        if comparison['requires_review'] and not reasons:reasons.append('Edition evidence requires review')
-        for row in comparison['rows']:
-            left,right=row['library'] or {},row['tidal'] or {}
-            position=f"{row.get('disc','?')}/{row.get('number','?')}"
-            if not left or not right:reasons.append('Track missing at '+position);continue
-            if track_title(left.get('title'))!=track_title(right.get('title')):reasons.append('Track title differs at '+position)
-            if label(left.get('version'))!=label(right.get('version')):reasons.append('Track version differs at '+position)
-        if not reasons:matches.append(tidal)
-    if not complete:reason='Search incomplete; review remaining Tidal results.'
-    elif len(matches)>1:reason='Multiple editions pass matching; choose a Tidal edition.'
-    elif not matches:
-        relevant=[c for c in diagnostics['candidates'] if 'Album title differs' not in c['reasons'] and 'Artist credit differs' not in c['reasons']]
-        reasons=list(dict.fromkeys(r for c in relevant for r in c['reasons']))
-        reason='No edition passed matching: '+('; '.join(reasons[:3]) if reasons else 'No matching artist and album labels found.')
-    elif upgrade_potential(library.get('files',[]),matches[0].get('catalog_quality'))!='potential':
-        reason='Upgrade potential unknown for the matching edition.'
-    else:return {'state':'matched','reason':'Artist, album, version and complete track listing match.','library':library,'tidal':matches[0],'upgrade_potential':upgrade_potential(library.get('files',[]),matches[0].get('catalog_quality')),'matching_diagnostics':diagnostics}
-    return {'state':'needs_review','reason':reason,'library':library,'matching_diagnostics':diagnostics}
+    from .track_matching import candidate_score
+    from .upgrade_potential import edition_potential
+    # A search rank is a retrieval hint, never evidence of album identity.
+    ranked = sorted({i['id']: i for i in items}.values(),
+                    key=lambda i: candidate_score(library, i), reverse=True)
+    plausible = [i for i in ranked if candidate_score(library, i) >= 1.4
+                 or (suggested_id and library.get('tracks'))]
+    limit = 6
+    complete = complete and len(plausible) <= limit
+    diagnostics = dict(search_total=total, search_pages=pages, search_complete=complete,
+                       candidates=[], quality_evidence=[], identity='not_found')
+    matches, identified = [], []
+    for item in plausible[:limit]:
+        candidate = {key: item[key] for key in ('id', 'artist', 'title')}
+        diagnostics['candidates'].append(candidate)
+        reasons = candidate['reasons'] = []
+        quality = edition_potential(library.get('files', []), item)
+        # A summary-only caller cannot establish identity. Preserve its quality
+        # evidence, but never authorize it as a match without comparing tracks.
+        if not library.get('tracks') and quality != 'potential':
+            diagnostics['identity'] = 'uncertain'
+            diagnostics['quality_evidence'].append(dict(candidate, catalog_quality=item.get('catalog_quality'),
+                                                       upgrade_potential=quality))
+            continue
+        automation._lookup_stage = 'edition'
+        refresh = fresh or getattr(automation, '_refresh_match', False)
+        tidal = item if suggested_id else source.tidal_snapshot(item['id'], **({'refresh': True} if refresh else {}))
+        automation._lookup_stage = 'matching'
+        comparison = automation.planning.compare(library, tidal)
+        reasons.extend(comparison.get('blockers', comparison.get('issues', [])))
+        candidate['warnings'] = comparison.get('warnings', [])
+        evidence = comparison.get('alignment')
+        if evidence is None:
+            # Support comparison providers returning only the legacy row shape.
+            rows = comparison['rows']
+            consistent = rows and all(row['library'] and row['tidal'] and
+                track_title(row['library']['title']) == track_title(row['tidal']['title']) for row in rows)
+            if not consistent:
+                reasons.append('Track title differs')
+            evidence = {'identity': 'matched' if consistent else 'uncertain'}
+        candidate.update(evidence)
+        if evidence['identity'] != 'matched':
+            if evidence['identity'] != 'not_found':
+                diagnostics['identity'] = 'uncertain'
+            continue
+        if item.get('catalog_quality') and item['catalog_quality'] != tidal.get('catalog_quality'):
+            reasons.append('Search and edition quality disagree. Refresh the catalog evidence.')
+        quality = edition_potential(library.get('files', []), tidal)
+        diagnostics['quality_evidence'].append(dict(id=item['id'], artist=item['artist'], title=item['title'],
+                                                   catalog_quality=tidal.get('catalog_quality'), upgrade_potential=quality))
+        identified.append(tidal)
+        if not reasons and not comparison['requires_review'] and quality == 'potential':
+            matches.append(tidal)
+
+    qualities = {q['upgrade_potential'] for q in diagnostics['quality_evidence']}
+    potential = 'potential' if 'potential' in qualities else 'none' if qualities == {'none'} else 'unknown'
+    diagnostics['upgrade_potential'] = potential
+    if identified:
+        diagnostics['identity'] = 'matched'
+    elif not complete:
+        diagnostics['identity'] = 'uncertain'
+    result = dict(library=library, matching_diagnostics=diagnostics, upgrade_potential=potential,
+                  state='needs_review')
+    if len(identified) == 1:
+        result['tidal'] = identified[0]
+    if not complete:
+        reason = 'Search incomplete; review remaining Tidal results.'
+    elif len(matches) > 1:
+        reason = 'Multiple editions pass matching; choose a Tidal edition.'
+    elif matches:
+        result.update(state='matched', tidal=matches[0])
+        reason = 'Album identified by track coverage. Potential quality upgrade.'
+    elif potential == 'none':
+        result['state'] = 'no_upgrade'
+        reason = 'Album identified. No lossless upgrade available.' if identified else 'No potential upgrade among plausible Tidal editions.'
+    elif identified and potential == 'unknown':
+        reason = 'Album identified. Catalog quality does not establish an improvement.'
+    elif diagnostics['identity'] == 'not_found':
+        reason = 'No matching album found in the completed catalog search.'
+    else:
+        issues = list(dict.fromkeys(r for c in diagnostics['candidates'] for r in c['reasons']))
+        reason = ('Album identified. ' if identified else '') + ('; '.join(issues[:3]) or 'Review track and release evidence.')
+    result['reason'] = reason
+    return result

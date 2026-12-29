@@ -138,13 +138,13 @@ class Watchlist:
             diagnostics = result['matching_diagnostics']
             if not diagnostics['search_complete']:
                 return 'review', 'Search incomplete. Review the catalog results.'
-            if not diagnostics['quality_evidence']:
-                return 'waiting', 'No matching artist and album found.'
+            if diagnostics.get('identity') == 'not_found':
+                return 'waiting', 'No matching track list found.'
             if result['state'] != 'matched':
                 return 'review', result['reason']
             tidal = result['tidal']
             comparison = self.planning.compare(library, tidal)
-            if comparison['issues'] or comparison['warnings'] or tidal['title'] != library['title']:
+            if comparison['requires_review'] or comparison['warnings']:
                 return 'review', 'Edition, availability or track details need review.'
             if row['confirmation_id'] or row['state'] != 'awaiting_confirmation':
                 return 'review', 'Existing edition decision requires manual review.'
@@ -155,5 +155,5 @@ class Watchlist:
             self.preview = preview
         with watch_steps(self.steps, 'confirm'):
             self.planning.confirm_edition(run, aid, self.preview['snapshot_id'], self.preview['revision'],
-                                          'same_edition', reason='Tidal watchlist match', watch_id=row['id'])
+                                          'different_release' if self.preview['comparison']['alignment']['different_release'] else 'same_edition', reason='Tidal watchlist match', watch_id=row['id'])
         return 'available', ''

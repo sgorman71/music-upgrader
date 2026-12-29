@@ -252,6 +252,10 @@ class MetadataService:
             result = self._summary(a)
             if result['id'] != album_id:
                 raise AdapterError('Library album identity changed')
+            from .track_matching import mbid
+            group_id = mbid(a.get('foreignAlbumId'))
+            if group_id:
+                result['musicbrainz_release_group_id'] = group_id
             raw_tracks = rows(self.lidarr.tracks(album_id))
             if len(raw_tracks) > 2000:
                 raise AdapterError('Too many library tracks')

@@ -6,7 +6,7 @@ import threading
 from functools import wraps
 from pathlib import Path
 from .capture import storage_usage, BUDGET_BYTES
-from .planning import PlanningError, encode, idempotency, content_hash, lossless_availability
+from .planning import unchanged_library, PlanningError, encode, idempotency, content_hash, lossless_availability
 from .workflow import now
 
 class AcquisitionService:
@@ -113,7 +113,10 @@ class AcquisitionService:
                     saved=self.planning.job_confirmation(db,job)
                 library=saved['library'];files={f['id']:f for f in library['files']}
                 baselines={(t['disc'],t['number']):files.get(t.get('file_id'),{}) for t in library['tracks']}
-                for track in job['report'].get('tracks',[]):track['baseline']=baselines.get((track.get('disc'),track.get('number')), {})
+                by_id = {t['id']: files.get(t.get('file_id'), {}) for t in library['tracks']}
+                for track in job['report'].get('tracks', []):
+                    track['baseline'] = (by_id.get(track['library_track_id'], {}) if 'library_track_id' in track
+                                         else baselines.get((track.get('disc'), track.get('number')), {}))
                 from .track_review import importable_tracks, track_choices
                 with self.service.connect() as db:
                     imported_ids = {tid for row in db.execute("SELECT d.details_json FROM import_decisions d JOIN download_jobs j ON j.id=d.job_id WHERE j.run_id=? AND j.album_id=? AND d.state='imported'",(plan_id,job['album_id'])) for f in json.loads(row[0]).get('files',[]) for tid in f['trackIds']}
@@ -122,6 +125,9 @@ class AcquisitionService:
                     if job['decision']['state']=='imported':
                         imported_ids.update(tid for f in details.get('files',[]) for tid in f['trackIds'])
                 choices = track_choices(saved, job['report'], imported_ids)
+                if job['decision'] and job['decision']['state'] == 'imported' and details.get('target_release'):
+                    for choice in choices:
+                        choice['state'] = 'imported'
                 if job['retry_track_ids']:
                     choices = [t for t in choices if t['tidal_track_id'] in job['retry_track_ids']]
                 job['report']['track_choices'] = choices
@@ -159,6 +165,8 @@ class AcquisitionService:
         parent=next((j for j in status['jobs'] if j['id']==job_id),None)
         if not parent or parent['state'] not in ('complete','held') or (not (parent.get('report') or {}).get('artifact_id') and not parent['retry_of']):
             raise PlanningError('A finished verified attempt is required before retrying missing tracks',409)
+        if ((parent.get('report') or {}).get('alignment') or {}).get('alternate'):
+            raise PlanningError('A different track layout requires a complete release. Keep all verified files together.', 409)
         if (parent.get('decision') or {}).get('decision')=='rejected':
             raise PlanningError('This attempt was rejected; choose an edition again',409)
         with self.service.connect() as db:
@@ -339,7 +347,7 @@ class AcquisitionService:
             if not payload.get('retry_of') and (album['confirmation_stale'] or album['confirmation']['id'] != job['confirmation_id']):
                 raise ValueError('Stale confirmation')
             fresh_library, fresh_tidal = self.planning._read_pair(job['album_id'], confirmation['tidal']['id'], refresh=True)
-            if content_hash(fresh_library) != content_hash(confirmation['library']) or content_hash(fresh_tidal) != content_hash(confirmation['tidal']):
+            if not unchanged_library(fresh_library, confirmation['library']) or content_hash(fresh_tidal) != content_hash(confirmation['tidal']):
                 raise ValueError('Source evidence changed')
             if lossless_availability(fresh_tidal) == 'unavailable':
                 raise ValueError('Lossless unavailable for this edition')
@@ -463,21 +471,33 @@ class AcquisitionService:
             if not set(mapping).issubset({e['path'] for e in artifact['manifest']['files']}):
                 raise ValueError('Unexpected output files')
             files = {f['id']: f for f in confirmation['library']['files']}
-            baselines = {(t['disc'], t['number']): files.get(t.get('file_id'), {}) for t in confirmation['library']['tracks']}
+            from .track_matching import alignment
+            evidence, pairs = alignment(confirmation['library'], confirmation['tidal'])
+            originals = {r['id']: l for l, r in pairs if r}
+            aligned = evidence['identity'] == 'matched' and not evidence['missing']
             tracks = []
             for entry in artifact['manifest']['files']:
                 if entry['path'] not in mapping:
                     continue
                 t = expected[mapping[entry['path']]]
                 delivered = measure_file((workspace if getattr(self.worker, 'shared_staging', False) else Path(artifact['path']) / 'audio') / entry['path'])
-                evidence = observation.get('policy_evidence', {})
-                delivered['atmos'] = False if evidence.get('no_atmos') is True and evidence.get('stereo') is True and (delivered.get('channels') == 2) else delivered.get('atmos')
+                policy_evidence = observation.get('policy_evidence', {})
+                delivered['atmos'] = False if policy_evidence.get('no_atmos') is True and policy_evidence.get('stereo') is True and (delivered.get('channels') == 2) else delivered.get('atmos')
                 delivered['fallback'] = 'lower_than_catalog_hires' if confirmation['tidal'].get('catalog_quality') == 'HI_RES_LOSSLESS' and delivered.get('bits') == 16 and (delivered.get('sample_rate_hz') == 44100) else 'unknown'
-                track_report = evaluate_track(baselines.get((t['disc'], t['number']), {}), delivered, edition_confirmed=confirmation['decision'] == 'confirmed')
-                track_report.update(title=t.get('title'), disc=t['disc'], number=t['number'], relative_path=entry['path'])
+                original = originals[t['id']]
+                bonus = original is None and aligned
+                baseline = files.get((original or {}).get('file_id'), {})
+                track_report = evaluate_track(baseline, delivered, bonus=bonus,
+                                              edition_confirmed=aligned and confirmation['decision'] == 'confirmed')
+                track_report.update(title=t.get('title'), disc=t['disc'], number=t['number'], relative_path=entry['path'],
+                                    version=t.get('version'), library_track_id=(original or {}).get('id'), bonus=bonus)
                 tracks.append(track_report)
             coverage_complete = set(mapping.values()) == set(expected)
             report = evaluate_album(tracks, complete=coverage_complete)
+            report['alignment'] = evidence
+            if evidence['alternate'] and (payload.get('track_ids') or not coverage_complete):
+                report['outcome'] = 'review_required'
+                report['reasons'].append('alternate_release_incomplete')
             report.update(observed_paths=list(mapping), simulation=False, requested_quality='MAX', requested_channels=2, catalog_quality=confirmation['tidal'].get('catalog_quality'), artifact_id=artifact['manifest']['artifact_id'])
             if observation['state'] == 'failed':
                 report['outcome'] = 'review_required'

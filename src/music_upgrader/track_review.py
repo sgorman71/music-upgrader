@@ -3,6 +3,8 @@
 
 def importable_tracks(report):
     """Only independently eligible tracks may bypass an album coverage hold."""
+    if (report.get('alignment') or {}).get('alternate'):
+        return []
     if report.get('simulation') or set(report.get('reasons', [])) - {
             'coverage_incomplete', 'track_review_required', 'mixed_resolution'}:
         return []
@@ -19,7 +21,9 @@ def track_choices(confirmation, report, imported_ids=()):
         position = track['disc'], track['number']
         result = measured.get(position)
         state = 'missing' if result is None else ('verified' if result.get('relative_path') in eligible else 'failed verification')
-        if library.get(position, {}).get('id') in imported_ids:
+        if (report.get('alignment') or {}).get('alternate') and result and result.get('outcome') == 'eligible':
+            state = 'verified'
+        if (result or {}).get('library_track_id', library.get(position, {}).get('id')) in imported_ids:
             state = 'imported'
         rows.append({'disc': track['disc'], 'number': track['number'], 'title': track['title'],
                      'tidal_track_id': track['id'], 'state': state})

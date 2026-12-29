@@ -4,6 +4,11 @@
 <h2>Compare editions</h2>
 <p>Catalog labels and Lidarr-reported properties are not delivered-file measurements or proof of an audio upgrade. Manual confirmation records your edition intent only.</p>
 <p>{{preview.library.artist}} — {{preview.library.title}} / Tidal: {{preview.tidal.title}} {{preview.tidal.version or ''}}</p>
+{% set alignment = preview.comparison.alignment %}
+{% if alignment %}
+<p><strong>{{'Album identified' if alignment.identity == 'matched' else 'Album identity needs review'}}</strong> · {{alignment.matched}} original tracks aligned · {{alignment.missing}} unmatched · {{alignment.extra}} additional Tidal tracks</p>
+{% if alignment.different_release %}<p>Alternate release. All additional tracks stay with the album. Lidarr must identify a complete target release before a release switch.</p>{% endif %}
+{% endif %}
 <p>Tracked library release: {% if preview.library.tracked_release %}
 {% set release = preview.library.tracked_release %}{{release.title or 'Title unknown'}}{% if release.disambiguation %} — {{release.disambiguation}}{% endif %}
 {% if release.country %} · {{release.country|join(', ') if release.country is not string else release.country}}{% endif %}
@@ -52,7 +57,7 @@
 {% for row in preview.comparison.rows %}
 <tr>
 <td>{{row.disc}} / {{row.number}}</td>
-<td>{{row.library.title if row.library else 'Missing'}}{% if row.library %} · {{row.library.duration_ms|duration}} · {{row.library.version or ''}} · Explicit: {{row.library.explicit|default(none)|yes_no}}{% endif %}
+<td>{% if row.library %}{{row.library.disc}} / {{row.library.number}} · {{row.library.title}}{% elif alignment and not alignment.missing %}Bonus track{% else %}Unmatched{% endif %}{% if row.library %} · {{row.library.duration_ms|duration}} · {{row.library.version or ''}} · Explicit: {{row.library.explicit|default(none)|yes_no}}{% endif %}
 </td>
 <td>{{row.tidal.title if row.tidal else 'Missing'}}{% if row.tidal %} · {{row.tidal.duration_ms|duration}} · {{row.tidal.version or ''}} · ISRC {{row.tidal.isrc or 'Unknown'}} · Explicit: {{row.tidal.explicit|default(none)|yes_no}} · Streaming availability: {% if row.tidal.available is sameas true %}Available{% elif row.tidal.available is sameas false %}Unavailable{% else %}Unknown{% endif %}{% endif %}
 </td>

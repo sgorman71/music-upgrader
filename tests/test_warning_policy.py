@@ -117,7 +117,7 @@ class WarningPolicyTests(unittest.TestCase):
                 elif change == 'atmos':
                     tidal['tracks'][0]['audio_modes'] = ['DOLBY_ATMOS']
                 elif change == 'version':
-                    tidal['version'] = 'Remastered'
+                    tidal['version'] = 'Live'
                 else:
                     tidal['tracks'][0]['catalog_quality'] = 'HIGH'
                 comparison = self.planning.compare(self.metadata.library_snapshot(1), tidal)

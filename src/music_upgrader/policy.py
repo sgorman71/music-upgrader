@@ -4,7 +4,7 @@ import subprocess
 LOSSY = {'mp3', 'aac', 'vorbis', 'opus', 'mp2', 'wma'}
 LOSSLESS = {'flac', 'alac', 'wav', 'aiff', 'wavpack'}
 
-def evaluate_track(baseline, delivered, *, edition_confirmed=False):
+def evaluate_track(baseline, delivered, *, edition_confirmed=False, bonus=False):
     reasons = []
     if not edition_confirmed:
         reasons.append('edition_unconfirmed')
@@ -20,7 +20,7 @@ def evaluate_track(baseline, delivered, *, edition_confirmed=False):
         reasons.append('wavpack_losslessness_unproven')
     if after not in LOSSLESS:
         reasons.append('candidate_not_lossless')
-    if before not in LOSSLESS | LOSSY:
+    if not bonus and before not in LOSSLESS | LOSSY:
         reasons.append('baseline_unknown')
     if before in LOSSLESS:
         values = [baseline.get('bits'), baseline.get('sample_rate_hz'), delivered.get('bits'), delivered.get('sample_rate_hz')]

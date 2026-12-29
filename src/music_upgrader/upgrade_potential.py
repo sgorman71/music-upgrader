@@ -27,3 +27,10 @@ def plausible_album(library, item):
     artist=label(library['artist'])
     credits=[label(value) for value in item['artist'].split(',')]
     return base_title(library['title'])==base_title(item['title']) and (label(item['artist'])==artist or artist in credits)
+
+
+def edition_potential(files, tidal):
+    from .planning import lossless_availability
+    if lossless_availability(tidal) == 'unavailable':
+        return 'none'
+    return upgrade_potential(files, tidal.get('catalog_quality'))

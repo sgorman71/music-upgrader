@@ -97,7 +97,7 @@ class PlanningTests(unittest.TestCase):
     def test_explicit_and_release_differences_require_review(self):
         library = self.metadata.library_snapshot(1)
         tidal = self.metadata.tidal_snapshot(11)
-        tidal['version'] = 'Remastered'
+        tidal['version'] = 'Live'
         tidal['tracks'][0]['explicit'] = True
         library['tracks'][0]['explicit'] = False
         comparison = self.planning.compare(library, tidal)

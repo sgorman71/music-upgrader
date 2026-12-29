@@ -3,7 +3,7 @@ import json
 import threading
 from pathlib import Path
 from .capture import digest, audio_fingerprint
-from .planning import PlanningError
+from .planning import unchanged_library, PlanningError
 from .workflow import now
 
 class ImportReviewRequired(PlanningError):
@@ -163,11 +163,11 @@ class ImportService:
             blockers.append('Lidarr has not identified every staged file. Open Lidarr to correct its identification, then refresh this page.')
         if self.status(job_id):
             blockers.append('This attempt already has a decision. Return to the plan to see its status.')
-        if content_hash(fresh) != content_hash(confirmation['library']):
+        if not unchanged_library(fresh, confirmation['library']):
             blockers.append('Library changed since verification. Review the edition and verify again before importing.')
         if report.get('outcome') != 'eligible' or not entries or not all(self.matches(root, entry) for entry in entries):
             blockers.append('The verified eligible staged files are no longer all available and unchanged.')
-        if (not partial and len(entries) != len(fresh['tracks'])) or len(entries) != len(report['tracks']):
+        if (not partial and len(entries) != len(result['tracks'])) or len(entries) != len(report['tracks']):
             blockers.append('File and library track counts differ. Correct the edition in Lidarr before continuing.')
         result.update(job_id=job_id, plan_id=job['run_id'], artist=fresh['artist'], title=fresh['title'],
                       blockers=blockers, partial=partial, lidarr_url=getattr(self.client, 'origin', None))
@@ -178,12 +178,68 @@ class ImportService:
             row.pop('import_file')
         return result
 
+    def _alternate_target(self, fresh, report, discovered, paths):
+        """Bind a full alternate import to one independently verified Lidarr release."""
+        from .adapters import AdapterError
+        from .metadata import track, unique_tracks, contiguous
+        from .track_matching import aligned_rows, mbid, variants
+        album = self.client.album(fresh['id'])
+        group = mbid(album.get('foreignAlbumId'))
+        if (album.get('id') != fresh['id'] or album.get('artistId') != fresh['artist_id']
+                or (fresh.get('musicbrainz_release_group_id') and group != fresh['musicbrainz_release_group_id'])):
+            raise PlanningError('Lidarr album or release group changed. Refresh identification.', 409)
+        staged = [item for item in discovered if item.get('path') in paths]
+        if any((item.get('album') or {}).get('id') not in (None, fresh['id']) or
+               (item.get('artist') or {}).get('id') not in (None, fresh['artist_id']) for item in staged):
+            raise PlanningError('Staged files identify a different artist or album.', 409)
+        ids = {item.get('albumReleaseId') for item in staged if item.get('albumReleaseId')}
+        releases = [r for r in album.get('releases', []) if r.get('trackCount') == len(paths)
+                    and type(r.get('id')) is int and r['id'] > 0]
+        if len(ids) > 1:
+            raise PlanningError('Conflicting Lidarr release identifiers. Refresh identification.', 409)
+        selected = [r for r in releases if r['id'] in ids]
+        if ids and not selected and ids != {(fresh.get('tracked_release') or {}).get('id')}:
+            raise PlanningError('Lidarr selected a release outside this album or track count.', 409)
+        choices = selected or releases
+        if len(choices) != 1:
+            raise PlanningError('Identify one complete alternate release in Lidarr before importing. Staged files are retained.', 409)
+        release = choices[0]
+        rid = release['id']
+        raw = self.client.release_tracks(rid)
+        if (len(raw) != len(paths) or any(t.get('albumId', fresh['id']) != fresh['id']
+                or t.get('albumReleaseId', rid) != rid for t in raw)):
+            raise PlanningError('Lidarr release tracks do not cover the verified album.', 409)
+        try:
+            tracks = unique_tracks([track(t, 'lidarr') for t in raw])
+        except AdapterError:
+            raise PlanningError('Lidarr release track identity is incomplete.', 409) from None
+        if not contiguous(tracks, None):
+            raise PlanningError('Lidarr release track positions are incomplete.', 409)
+        pairs = list(aligned_rows({'tracks': tracks}, report))
+        if any(not l or not r or variants(l) != variants(r) for l, r in pairs):
+            raise PlanningError('Cannot uniquely align every track on the Lidarr release. Staged files are retained.', 409)
+        assigned = {r['relative_path']: l['id'] for l, r in pairs}
+        target = dict(id=rid, title=release.get('title'), musicbrainz_release_id=mbid(release.get('foreignReleaseId')),
+                      musicbrainz_release_group_id=group)
+        return target, tracks, assigned
+
     def _mapping_review(self, job, report, root, entries, fresh, partial=False):
         from .planning import content_hash
         folder = str(self.lidarr_staging / root.resolve().relative_to(self.staging))
         discovered = self.client.discover(folder)
         paths = sorted(str(self.lidarr_staging / (root / e['path']).resolve().relative_to(self.staging)) for e in entries)
         tracks = fresh['tracks']
+        target = None
+        assigned = {}
+        alignment = report.get('alignment') or {}
+        if not partial and (alignment.get('alternate') or (alignment.get('remaster') and any(
+                item.get('path') in paths and item.get('albumReleaseId') not in (None, (fresh.get('tracked_release') or {}).get('id'))
+                for item in discovered))):
+            target, tracks, assigned = self._alternate_target(fresh, report, discovered, paths)
+            assigned = {str(self.lidarr_staging / (root / path).resolve().relative_to(self.staging)): tid
+                        for path, tid in assigned.items()}
+            if set(assigned) != set(paths):
+                raise PlanningError('Verified paths differ from the target release.', 409)
         if partial:
             positions = {(t['disc'], t['number']) for t in report['tracks']}
             tracks = [t for t in tracks if (t['disc'], t['number']) in positions]
@@ -206,7 +262,10 @@ class ImportService:
                 problems.append('Album mapping differs or is missing.')
             if len(ids) != 1 or ids[0] not in expected:
                 problems.append('No match to a track in the current library release.')
-            rows.append(dict(path=path, filename=Path(path).name, selected=ids[0] if len(ids) == 1 and ids[0] in expected else None,
+            if not target and item.get('albumReleaseId') not in (None, (fresh.get('tracked_release') or {}).get('id')):
+                problems.append('Lidarr release differs. Review the mapping.')
+            selection = assigned.get(path) if target else (ids[0] if len(ids) == 1 and ids[0] in expected else None)
+            rows.append(dict(path=path, filename=Path(path).name, selected=selection,
                              issues=problems, import_file=imported))
             automatic.append(imported)
         covered = [track for file in automatic for track in file['trackIds']]
@@ -214,8 +273,10 @@ class ImportService:
             issues.append('Lidarr album/track mapping requires review')
         if set(covered) != expected or len(covered) != len(expected) or len(covered) != len(report['tracks']):
             issues.append('Lidarr track coverage requires review')
-        token = content_hash(dict(job_id=job['id'], library={k: v for k, v in fresh.items() if k != 'observed_at'}, entries=entries))
-        return dict(rows=rows, tracks=tracks, issues=issues, token=token, automatic_files=automatic,
+        if target:
+            issues.append('Confirm all tracks and the target Lidarr release before switching.')
+        token = content_hash(dict(job_id=job['id'], target=target, tracks=tracks, mapping=automatic, partial=partial, library={k: v for k, v in fresh.items() if k != 'observed_at'}, entries=entries))
+        return dict(rows=rows, tracks=tracks, target_release=target, issues=issues, token=token, automatic_files=automatic,
                     can_review=bool(rows and len(rows) == len(tracks) == len(report['tracks']) and (fresh.get('tracked_release') or {}).get('id') and
                                     all(row['import_file']['quality'] for row in rows)))
 
@@ -238,7 +299,7 @@ class ImportService:
         with self.service.connect() as db:
             confirmation=self.planning.job_confirmation(db,job)
         fresh = self.planning._source().library_snapshot(job['album_id'], refresh=True)
-        if content_hash(fresh) != content_hash(confirmation['library']):
+        if not unchanged_library(fresh, confirmation['library']):
             raise PlanningError('Library changed since verification', 409)
         review = self._mapping_review(job, report, root, entries, fresh, partial)
         if mapping is None:
@@ -262,11 +323,13 @@ class ImportService:
                 raise PlanningError('Assign each selected library track exactly once', 409)
             if not review['can_review']:
                 raise PlanningError('Refresh Lidarr identification before importing these files', 409)
-            release = fresh.get('tracked_release') or {}
+            if review['target_release'] and any(assignments[row['path']] != row['selected'] for row in review['rows']):
+                raise PlanningError('Reviewed mapping differs from the verified alternate release.', 409)
+            release = review['target_release'] or fresh.get('tracked_release') or {}
             files = [dict(row['import_file'], artistId=fresh['artist_id'], albumId=job['album_id'],
                           albumReleaseId=release['id'], trackIds=[assignments[row['path']]],
-                          disableReleaseSwitching=True) for row in review['rows']]
-        details = {'files': files, 'partial': partial, 'imported_paths': [e['path'] for e in entries],
+                          disableReleaseSwitching=not bool(review['target_release'])) for row in review['rows']]
+        details = {'files': files, 'target_release': review['target_release'], 'partial': partial, 'imported_paths': [e['path'] for e in entries],
                    'track_reports': report['tracks'],
                    'untouched_track_files': {str(t['id']): t.get('file_id') for t in fresh['tracks'] if t['id'] not in {tid for f in files for tid in f['trackIds']}},
                    'audio_fingerprints': {entry['path']: audio_fingerprint(root / entry['path']) for entry in entries if Path(entry['path']).suffix.lower() == '.flac'}}
@@ -315,6 +378,15 @@ class ImportService:
                         matches = [f for f in files if f['id'] == track_files.get(int(tid))]
                         info = (matches[0].get('mediaInfo') or {}) if len(matches) == 1 else {}
                         per_track = per_track and (str(info.get('audioBits')),str(info.get('audioSampleRate')).replace(' ',''),info.get('audioChannels'),str(info.get('audioCodec')).casefold()) == (str(delivered['bits'])+'bit',str(delivered['sample_rate_hz']/1000).rstrip('0').rstrip('.')+'kHz',delivered['channels'],str(delivered['codec']).casefold())
+                    target = details.get('target_release')
+                    if target:
+                        from .track_matching import mbid
+                        album = self.client.album(job['album_id'])
+                        monitored = [r for r in album.get('releases', []) if r.get('monitored')]
+                        per_track = (per_track and len(monitored) == 1 and monitored[0].get('id') == target['id']
+                                     and mbid(monitored[0].get('foreignReleaseId')) == target['musicbrainz_release_id']
+                                     and mbid(album.get('foreignAlbumId')) == target['musicbrainz_release_group_id']
+                                     and set(track_files) == expected_tracks and len(set(track_files.values())) == len(expected_tracks))
                     if per_track and untouched and matched_tracks == expected_tracks and actual == expected and all((not f['path'].startswith(str(self.lidarr_staging)) for f in files)):
                         state = 'imported'
                 with self.service.connect() as db:
@@ -362,6 +434,12 @@ class LidarrImportClient:
 
     def command(self, identifier):
         return self.request('/api/v1/command/' + str(identifier))
+
+    def album(self, identifier):
+        return self.request('/api/v1/album/' + str(identifier))
+
+    def release_tracks(self, identifier):
+        return self.request('/api/v1/track?albumReleaseId=' + str(identifier))
 
     def tracks(self, identifier):
         return self.request('/api/v1/track?albumId=' + str(identifier))

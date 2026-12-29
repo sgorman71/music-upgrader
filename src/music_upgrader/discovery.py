@@ -5,6 +5,7 @@ import re
 import random
 from datetime import date, datetime, timezone, timedelta
 from .display_time import EASTERN
+from .upgrade_potential import edition_potential
 from .workflow import now
 from .adapters import AdapterError, MetadataRateLimited, MetadataBackgroundYield
 from .planning import encode, PlanningError, content_hash
@@ -165,13 +166,14 @@ class AutomationService:
                 state = 'pending'
                 details.update(refresh_requested=True, check_status='queued')
             elif details.get('matching_state', details.get('state')) == 'matched' and type(details.get('last_checked_at')) is int and now()-details['last_checked_at'] < self._recheck_days() * 86400000:
-                quality = (details.get('tidal') or {}).get('catalog_quality', '')
-                lossy = any(f.get('codec','').casefold() in ('mp3','aac','opus','vorbis','ogg') for f in files)
-                standard = files and all(f.get('bits') and f['bits'] <= 16 and f.get('sample_rate_hz') and f['sample_rate_hz'] <= 48000 for f in files)
+                potential = edition_potential(files, details.get('catalog_evidence') or details.get('tidal') or {})
+                details['upgrade_potential'] = potential
+                if details.get('matching_diagnostics'):
+                    details['matching_diagnostics']['upgrade_potential'] = potential
                 unknown = not files or any(not f.get('codec') or not f.get('sample_rate_hz') or (f.get('codec','').casefold() not in ('mp3','aac','opus','vorbis','ogg') and not f.get('bits')) for f in files)
                 skip = self._skip_reason(row['album_id'], row['scan_id'])
-                state = 'skipped' if skip else 'needs_review' if unknown else 'candidate' if ((lossy and 'LOSSLESS' in quality) or (standard and quality == 'HI_RES_LOSSLESS')) else 'skipped'
-                details['reason'] = skip or ('Library file quality is unknown; inspect file properties.' if unknown else 'Artist, album, version and complete track listing match.' if state == 'candidate' else 'No catalog evidence of a quality increase.')
+                state = 'skipped' if skip else 'needs_review' if unknown else 'candidate' if potential == 'potential' else 'skipped'
+                details['reason'] = skip or ('Library file quality is unknown; inspect file properties.' if unknown else 'Album identified by track coverage. Potential quality upgrade.' if state == 'candidate' else 'No catalog evidence of a quality increase.')
             with self.service.connect() as db:
                 from .rejections import suppression
                 rejection = suppression(db,row['album_id'],details.get('catalog_evidence') or details.get('tidal'))
@@ -525,7 +527,7 @@ class AutomationService:
                 if result['state']=='matched' and not album.get('confirmation') and plan.get('lifecycle','active')=='active':
                     preview=self.planning.preview_edition(task['run_id'],aid,result['tidal']['id'],lookup_origin='automatic_plan')
                     if content_hash(preview['library'])!=content_hash(result['library']) or content_hash(preview['tidal'])!=content_hash(result['tidal']):raise PlanningError('Metadata changed; review edition')
-                    self.planning.confirm_edition(task['run_id'],aid,preview['snapshot_id'],preview['revision'],'same_edition',reason='Automatically matched edition', automatic=True)
+                    self.planning.confirm_edition(task['run_id'],aid,preview['snapshot_id'],preview['revision'],'different_release' if preview['comparison']['alignment']['different_release'] else 'same_edition',reason='Automatically matched edition', automatic=True)
                     with self.service.connect() as db:db.execute("UPDATE edition_confirmations SET source='automatic' WHERE id=(SELECT confirmation_id FROM run_albums WHERE run_id=? AND album_id=?) AND revision=? AND reason='Automatically matched edition'",(task['run_id'],aid,preview['revision']+1))
                 with self.service.connect() as db:db.execute('UPDATE edition_matches SET state=?,result_json=? WHERE run_id=? AND album_id=?',(result['state'],encode(result),task['run_id'],aid))
             else:
@@ -539,10 +541,7 @@ class AutomationService:
                         ranks[current] > ranks[previous]
                         if current in ranks and previous in ranks else None)
                 files=result['library'].get('files',[])
-                lossy=any(f.get('codec','').casefold() in ('mp3','aac','opus','vorbis','ogg') for f in files)
-                standard=files and all(f.get('bits') and f['bits']<=16 and f.get('sample_rate_hz') and f['sample_rate_hz']<=48000 for f in files)
-                quality=result.get('tidal',{}).get('catalog_quality','')
-                potential=result['state']=='matched' and (result.get('upgrade_potential')=='potential' or (lossy and 'LOSSLESS' in quality) or (standard and quality=='HI_RES_LOSSLESS'))
+                potential = result['state'] == 'matched' and edition_potential(files, result.get('tidal') or {}) == 'potential'
                 with self.service.connect() as db:
                     active=db.execute("SELECT 1 FROM run_albums a JOIN runs r ON r.id=a.run_id WHERE a.album_id=? AND a.excluded=0 AND r.lifecycle='active' AND NOT EXISTS(SELECT 1 FROM download_jobs j JOIN import_decisions d ON d.job_id=j.id WHERE j.run_id=a.run_id AND j.album_id=a.album_id AND d.state IN('imported','rejected'))",(aid,)).fetchone()
                     previous = False

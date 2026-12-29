@@ -29,6 +29,13 @@ def content_hash(value):
     return hashlib.sha256(encode(data).encode()).hexdigest()
 
 
+def unchanged_library(current, saved):
+    # Older confirmed snapshots predate the optional release-group field.
+    if 'musicbrainz_release_group_id' not in saved:
+        current = {k: v for k, v in current.items() if k != 'musicbrainz_release_group_id'}
+    return content_hash(current) == content_hash(saved)
+
+
 class PlanningError(ValueError):
     def __init__(self, message, status_code=400):
         super().__init__(message)
@@ -222,7 +229,7 @@ class PlanningService:
         library = json.loads(self._snapshot(db, row['library_snapshot_id'], run_id, aid, 'lidarr')['canonical_json'])
         tidal = json.loads(self._snapshot(db, row['tidal_snapshot_id'], run_id, aid, 'tidal')['canonical_json'])
         comparison = self.compare(library, tidal)
-        return {k: row[k] for k in ('id', 'revision', 'edition_intent', 'decision', 'reason', 'created_at', 'source')} | {'library': library, 'tidal': tidal, **{k: comparison[k] for k in ('issues', 'blockers', 'warnings')}}
+        return {k: row[k] for k in ('id', 'revision', 'edition_intent', 'decision', 'reason', 'created_at', 'source')} | {'library': library, 'tidal': tidal, **{k: comparison[k] for k in ('issues', 'blockers', 'warnings', 'alignment')}}
 
     def job_confirmation(self, db, job):
         payload = json.loads(db.execute('SELECT payload_json FROM download_authorizations WHERE id=?',
@@ -338,16 +345,20 @@ class PlanningService:
 
     @staticmethod
     def compare(library, tidal):
+        from .track_matching import alignment, credit_score, variants, version_key
+        evidence, pairs = alignment(library, tidal)
         issues = list(library.get('issues', [])) + list(tidal.get('issues', []))
         warnings = []
         if lossless_availability(tidal) == 'unavailable':
             issues.append('Lossless unavailable for this edition')
         if not all(data.get('artist') and data.get('title') for data in (library, tidal)):
             issues.append('Some artist or album identity labels are unknown.')
-        if library.get('artist', '').casefold() != tidal.get('artist', '').casefold():
+        if evidence['identity'] == 'conflict':
+            issues.append('Different MusicBrainz release groups.')
+        if not evidence['same_release_group'] and credit_score(library.get('artist'), tidal.get('artist')) < .7:
             issues.append('Library and Tidal artist labels differ.')
         library_version = (library.get('tracked_release') or {}).get('disambiguation') or library.get('version', '')
-        if library_version.casefold().strip() != tidal.get('version', '').casefold().strip():
+        if version_key(library_version) != version_key(tidal.get('version')) or variants(library) != variants(tidal):
             issues.append('Library and Tidal release/version labels differ.')
         if not library.get('complete') or not tidal.get('complete'):
             issues.append('Complete metadata could not be established.')
@@ -357,8 +368,12 @@ class PlanningService:
         right = {(t['disc'], t['number']): t for t in tidal['tracks']}
         if len(left) != len(library['tracks']) or len(right) != len(tidal['tracks']):
             issues.append('Track positions are duplicated.')
-        if set(left) != set(right):
-            issues.append('Library and Tidal track/disc positions differ.')
+        if evidence['identity'] == 'uncertain':
+            issues.append('Track evidence does not uniquely identify this release.')
+        if evidence['missing'] or not library['tracks']:
+            issues.append('Track title or coverage differs. Some library tracks have no unique match.')
+        if evidence['alternate']:
+            warnings.append(f"Different release layout. Retain all tracks, including {evidence['extra']} extras. Review Lidarr mapping before import.")
         if any(not t.get('has_file') for t in library['tracks']):
             issues.append('Some library tracks do not have a reconciled file.')
         modes = [tidal.get('audio_modes', [])] + [t.get('audio_modes', []) for t in tidal['tracks']]
@@ -371,8 +386,18 @@ class PlanningService:
             if item.get('available') is not True:
                 status = 'unavailable' if item.get('available') is False else 'unknown'
                 warnings.append(f'{label}: catalog streaming availability is {status}. Download may fail or be incomplete.')
-        for position in set(left) & set(right):
-            lflag, rflag = left[position].get('explicit'), right[position].get('explicit')
+        rows = []
+        for l, r in pairs:
+            position = (r or l)['disc'], (r or l)['number']
+            delta = r['duration_ms'] - l['duration_ms'] if l and r and l.get('duration_ms') is not None and r.get('duration_ms') is not None else None
+            rows.append(dict(disc=position[0], number=position[1], library=l, tidal=r, delta_ms=delta))
+            if not l or not r:
+                continue
+            if variants(l) != variants(r) or version_key(l.get('version')) != version_key(r.get('version')):
+                issues.append('Track version differs at %s/%s' % position)
+            if delta is not None and abs(delta) > 7000:
+                warnings.append('Large duration difference at %s/%s. Check the track mapping.' % position)
+            lflag, rflag = l.get('explicit'), r.get('explicit')
             if type(lflag) is bool and type(rflag) is bool and lflag != rflag:
                 issues.append('Library and Tidal explicit/clean track labels differ.')
                 disc, number = position
@@ -383,12 +408,7 @@ class PlanningService:
                           'Catalog availability is not established for every track.',
                           'Library and Tidal explicit/clean track labels differ.'}
         blockers = [issue for issue in issues if issue not in warning_issues]
-        rows = []
-        for disc, number in sorted(set(left) | set(right)):
-            l, r = left.get((disc, number)), right.get((disc, number))
-            delta = r['duration_ms'] - l['duration_ms'] if l and r and l.get('duration_ms') is not None and r.get('duration_ms') is not None else None
-            rows.append({'disc': disc, 'number': number, 'library': l, 'tidal': r, 'delta_ms': delta})
-        return {'rows': rows, 'issues': issues, 'blockers': blockers, 'warnings': sorted(set(warnings)),
+        return {'alignment': evidence, 'rows': rows, 'issues': issues, 'blockers': blockers, 'warnings': sorted(set(warnings)),
                 'requires_review': bool(blockers), 'policy': {'quality': 'MAX', 'channels': 2, 'allow_atmos': False}}
 
     def _read_pair(self, aid, tidal_id, refresh):
@@ -457,7 +477,8 @@ class PlanningService:
         library, tidal = self._read_pair(aid, snapshot['source_entity_id'], True)
         stale = snapshot['content_hash'] != content_hash(tidal) or library_snapshot['content_hash'] != content_hash(library) or snapshot['country'] != self.country
         comparison = self.compare(library, tidal)
-        if intent != 'same_edition' or comparison['requires_review']:
+        if intent == 'uncertain' or comparison['requires_review'] or (
+                intent == 'different_release' and not comparison['alignment']['different_release']):
             decision = 'review_required'
         duplicate = False
         with self.service.connect() as db:

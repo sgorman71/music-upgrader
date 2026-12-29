@@ -92,6 +92,15 @@ class BacklogService:
             return 'waiting', 'Waiting for a catalog check or retry', None
         if state == 'candidate':
             return 'ready', 'Potential upgrade ready to plan', None
+        identity = diagnostics.get('identity')
+        if identity == 'not_found' and state == 'needs_review' and diagnostics.get('search_complete'):
+            return 'no_match', LABELS['no_match'], 'no_match'
+        if identity == 'matched' and any(c.get('missing') for c in diagnostics.get('candidates', []) if c.get('identity') == 'matched'):
+            return 'needs_choice', 'Album identified — incomplete track coverage', None
+        if identity == 'matched' and diagnostics.get('upgrade_potential') == 'none':
+            return 'no_proven_upgrade', 'Album identified — no lossless upgrade available', 'no_lossless'
+        if identity == 'matched' and any(c.get('missing') or c.get('reasons') for c in diagnostics.get('candidates', []) if c.get('identity') == 'matched'):
+            return 'needs_choice', 'Album identified — review track coverage and edition', None
         if state != 'needs_review':
             return 'other', reason or 'No review needed', None
         qualities = diagnostics.get('quality_evidence') or []
