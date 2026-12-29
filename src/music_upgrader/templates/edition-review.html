@@ -86,8 +86,8 @@
 </ul>
 </details>
 <div class="actions">
-  <a href="?refresh=true{% if request.args.get('query') %}&amp;query={{request.args.get('query')|urlencode}}&amp;offset={{request.args.get('offset',0,type=int)}}{% endif %}">Refresh comparison</a>
-  <a href="/plans/{{plan.id}}/albums/{{album_id}}/editions{% if request.args.get('query') %}?query={{request.args.get('query')|urlencode}}&amp;offset={{request.args.get('offset',0,type=int)}}{% endif %}">Choose another edition</a>
+  <a href="?refresh=true{% if request.args.get('query') %}&amp;query={{request.args.get('query')|urlencode}}&amp;offset={{request.args.get('offset', 0)|int}}{% endif %}">Refresh comparison</a>
+  <a href="/plans/{{plan.id}}/albums/{{album_id}}/editions{% if request.args.get('query') %}?query={{request.args.get('query')|urlencode}}&amp;offset={{request.args.get('offset', 0)|int}}{% endif %}">Choose another edition</a>
 </div>
 <form class="panel stack" method="post" action="/plans/{{plan.id}}/albums/{{album_id}}/confirm">
 <input type="hidden" name="csrf" value="{{csrf}}">

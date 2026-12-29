@@ -188,6 +188,22 @@ class IntegratedBrowserFlowTests(unittest.TestCase):
         with self.service.connect() as db:
             for table in ('acquisition_attempts','external_operations','workflow_claims','artifacts'):
                 self.assertEqual(db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
+    def test_edition_links_preserve_search(self):
+        plan = self.client.post('/api/v1/plans', json={'album_ids': [1]},
+                                headers={'Authorization': 'Bearer token'}).json
+        editions = f"/plans/{plan['id']}/albums/1/editions"
+        for offset, expected in [('0', 0), ('25', 25), ('invalid', 0), (None, 0)]:
+            with self.subTest(offset=offset):
+                args = {'query': 'Dire Straits & Money for Nothing'}
+                if offset is not None:
+                    args['offset'] = offset
+                response = self.client.get(editions + '/9', query_string=args)
+                self.assertEqual(response.status_code, 200)
+                page = response.get_data(as_text=True)
+                query = f'query=Dire%20Straits%20%26%20Money%20for%20Nothing&amp;offset={expected}'
+                self.assertIn(f'href="?refresh=true&amp;{query}"', page)
+                self.assertIn(f'href="{editions}?{query}"', page)
+
     def test_real_domain_stale_confirmation_is_409_and_not_generic_400(self):
         headers={'Authorization':'Bearer token'}
         plan=self.client.post('/api/v1/plans',json={'album_ids':[1]},headers=headers).json
