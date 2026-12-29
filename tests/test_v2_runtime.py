@@ -37,6 +37,29 @@ class RuntimeTests(unittest.TestCase):
         data = {'csrf': csrf, 'password': self.password}
         self.assertEqual(client.post('/login', data=data).status_code, 303)
 
+    def test_imported_watch_preferences_in_settings(self):
+        from music_upgrader.offline_watch import set_watch_settings
+        client = self.client()
+        self.login(client)
+        for enabled, hours, display in ((True, 24, '24 hours'), (False, 12, 'Off')):
+            with EvidenceStore(self.database) as store:
+                set_watch_settings(store, enabled=enabled, hours=hours)
+            self.assertIn('Watch interval · ' + display, client.get('/settings').text)
+
+    def test_library_reads_during_inventory_cache_spill(self):
+        client = self.client()
+        self.login(client)
+        with EvidenceStore(self.database) as writer:
+            self.assertEqual(writer._db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+            writer._db.execute('PRAGMA cache_size=10')
+            writer._db.execute('BEGIN IMMEDIATE')
+            try:
+                writer._db.execute("INSERT INTO albums VALUES ('test', zeroblob(500000))")
+                self.assertEqual(client.get('/library').status_code, 200)
+                self.assertEqual(client.get('/watchlist').status_code, 200)
+            finally:
+                writer._db.rollback()
+
     def test_protected_portal_and_logout(self):
         client = self.client()
         self.assertEqual(client.get('/healthz').status_code, 200)

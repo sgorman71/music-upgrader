@@ -33,6 +33,10 @@ def read_secret(path):
 def prepare_database(database):
     """Re-evaluate saved evidence after an engine change, before serving lists."""
     with EvidenceStore(database) as store:
+        # Inventory reconciliation can exceed SQLite's page cache. WAL keeps
+        # portal readers on the previous committed snapshot during a large write.
+        if store._db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+            raise RuntimeError('Discovery requires local SQLite WAL support')
         while True:
             batch = store._db.execute(
                 'SELECT id FROM snapshots s WHERE NOT EXISTS '
@@ -50,6 +54,10 @@ def create_app(database, *, password_hash, session_secret, trusted_hosts=(), sea
         raise ValueError('Session secret must have at least 32 characters')
     password = PasswordStore(Path(database).with_name('admin-password-hash'), password_hash)
     prepare_database(database)
+    if sync_config and sync_config.enabled:
+        from .v2_sync import initialize_sync
+        with EvidenceStore(database) as store:
+            initialize_sync(store)
     failures = deque(maxlen=8)
     login_lock = threading.Lock()
 

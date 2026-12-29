@@ -106,6 +106,18 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn('Compare tracks', page)
         self.assertNotIn('Record request', page)
 
+    def test_imported_keep_decision_is_limited_to_its_snapshot(self):
+        sid = self.save([candidate(4)])
+        db = self.store._db
+        db.execute('CREATE TABLE v1_backlog(snapshot_id TEXT, decision TEXT, disposition TEXT)')
+        db.execute("INSERT INTO v1_backlog VALUES (?, 'keep_current', 'retained')", (sid,))
+        self.assertNotIn(sid, self.client.get('/').text)
+        self.assertIn('Kept current files', self.client.get('/library').text)
+        self.assertIn('Kept current files', self.client.get('/album/' + sid).text)
+        new_sid = self.save([candidate(6)])
+        self.assertIn(new_sid, self.client.get('/').text)
+        self.assertNotIn('Kept current files', self.client.get('/album/' + new_sid).text)
+
     def test_recommendation_and_handoff(self):
         sid = self.save([candidate(4)])
         page = self.client.get('/').text

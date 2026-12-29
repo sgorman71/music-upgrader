@@ -42,6 +42,7 @@
 <a href="/library">← Library</a>
 <h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {{ quality(lib) }}</p>
 <article><strong>{{ outcome(d.status,d.reason) }}</strong>
+{% if kept %}<p>Kept current files in v1. New catalog evidence can change this assessment.</p>{% endif %}
 <p>{{ reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>
 {% if data.results|selectattr('reason','equalto','missing_metadata')|list %}
 <small>Some editions were excluded because their metadata was incomplete.</small>
@@ -69,7 +70,7 @@
 {% else %}{{ action('watch','Watch album') }}{% endif %}
 {% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|utc }}</p>
 {% elif d.status=='not_found' %}{{ action('confirm','Record request and watch') }}{% endif %}
-<small>Watching never submits a request. Live checks are off.</small>
+<small>Watching never submits a request.{% if v2_runtime %} <a href="/settings">Discovery settings</a>{% else %} Live checks are off.{% endif %}</small>
 {% if history %}<details><summary>History</summary>{% for item in history %}
 <p>{{ item.event|replace('_',' ')|capitalize }} · {{ item.at|utc }}</p>{% endfor %}</details>{% endif %}
 </article>
@@ -82,12 +83,14 @@
 <article><h2>Discovery</h2>
 {% if sync %}
 <p>{{ 'Paused' if sync.paused else sync.state|replace('_',' ')|capitalize }} · Last sync {{ sync.last_sync|utc }}</p>
-{% if sync.until_ms %}<p>Next allowed check · {{ sync.until_ms|utc }}</p>{% endif %}
+{% if sync.state in ('batch_wait','cooldown') %}<p>Next allowed check · {{ [sync.batch_until,sync.until_ms]|max|utc }}</p>{% endif %}
+{% if sync.albums_per_batch %}<p>Catalog checks · {{ sync.request_spacing_seconds }} seconds apart · Up to {{ sync.albums_per_batch }} albums or {{ sync.requests_per_batch }} requests per batch</p>
+<p>Between batches · {{ sync.wait_min_minutes }}–{{ sync.wait_max_minutes }} minutes · Recheck after {{ sync.recheck_days }} days</p>{% endif %}
 <p>Requests used · Lidarr {{ sync.lidarr_used }} of {{ sync.lidarr_limit }} · Tidarr {{ sync.tidarr_used }} of {{ sync.tidarr_limit }}</p>
 <form method="post" action="/settings/discovery"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="{{ 'resume' if sync.paused else 'pause' }}">{{ 'Resume' if sync.paused else 'Pause' }} discovery</button></form>
 {% else %}<p>Saved evidence only · Live checks off</p>{% endif %}
-<p>Watch interval · 7 days</p><p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
+<p>Watch interval · {% if g.watch.enabled %}{{ g.watch.interval // 3600000 }} hours{% else %}Off{% endif %}</p><p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
 <small>{{ version }}</small></article>
 {% if v2_runtime %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>{% endif %}
 {% else %}
@@ -96,13 +99,13 @@
 <select name="status" aria-label="Discovery status"><option value="">All outcomes</option>
 {% for code,label in labels.items() if code!='error' %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button>Filter</button></form>
-{% elif view=='watchlist' %}<p>{{ 'Watching for newly available albums' if sync and not sync.paused else 'Saved availability changes · Automatic lookups off' }}</p>
+{% elif view=='watchlist' %}<p>{{ 'Watching for newly available albums' if sync and not sync.paused and g.watch.enabled else 'Saved availability changes · Automatic lookups off' }}</p>
 {% else %}<p>Possible improvements based on saved catalog quality.</p>
 {% if v2_runtime %}<small><a href="/settings">Discovery</a> · {{ 'Off' if not sync else 'Paused' if sync.paused else sync.state|capitalize }}{% if sync and sync.last_sync %} · Last sync {{ sync.last_sync|utc }}{% endif %}</small>{% endif %}{% endif %}
 {% for row in rows %}
 {% set lib=row if view=='watchlist' else row.library %}
 <article><div class="line"><div><a href="/album/{{ row.snapshot_id }}"><strong>{{ lib.title }}</strong></a>
-<small>{{ lib.artist }} · {{ row.territory }}{% if view!='watchlist' %} · {{ quality(lib) }}{% endif %}</small></div>
+<small>{{ lib.artist }} · {{ row.territory }}{% if row.kept %} · Kept current files{% endif %}{% if view!='watchlist' %} · {{ quality(lib) }}{% endif %}</small></div>
 {% if view=='watchlist' %}<div>{{ 'Newly available' if row.unread else row.status|capitalize }}
 <small>{{ outcome(row.decision,row.reason) }} · Due {{ row.next_check_at|utc }}</small></div>
 {% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}</div>

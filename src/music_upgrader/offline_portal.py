@@ -45,6 +45,14 @@ def validate_link(template, token):
         raise ValueError('Invalid Tidarr URL template')
 
 
+def _retained(db):
+    """A v1 keep decision applies only to its reconciled evidence snapshot."""
+    if not any(col[1] == 'disposition' for col in db.execute('PRAGMA table_info(v1_backlog)')):
+        return 'SELECT NULL AS snapshot_id WHERE 0'
+    return ("SELECT DISTINCT snapshot_id FROM v1_backlog WHERE disposition='retained' "
+            "AND decision='keep_current' AND snapshot_id IS NOT NULL")
+
+
 def create_portal(path, search=None, edition=None, *, configure=None):
     validate_link(search, '{query}')
     validate_link(edition, '{id}')
@@ -111,15 +119,16 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         elif view != 'settings':
             db = g.store._db
             db.create_function('fold', 1, lambda s: (s or '').casefold())
-            query = f"""WITH latest AS ({LATEST_SQL})
-                SELECT s.id,a.metadata,d.outcome FROM latest l JOIN snapshots s ON s.id=l.id
+            query = f"""WITH latest AS ({LATEST_SQL}), kept AS ({_retained(db)})
+                SELECT s.id,a.metadata,d.outcome,k.snapshot_id FROM latest l JOIN snapshots s ON s.id=l.id
                 JOIN albums a ON a.digest=s.library JOIN decisions d ON d.snapshot_id=s.id
-                WHERE d.version=? AND (?='' OR json_extract(d.outcome,'$.status')=?)
+                LEFT JOIN kept k ON k.snapshot_id=s.id
+                WHERE (?=0 OR k.snapshot_id IS NULL) AND d.version=? AND (?='' OR json_extract(d.outcome,'$.status')=?)
                 AND (?='' OR instr(fold(json_extract(a.metadata,'$.artist') || ' ' ||
                     json_extract(a.metadata,'$.title')),?))
                 ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id LIMIT 31 OFFSET ?"""
-            for sid, metadata, outcome in db.execute(query, (VERSION, status, status, q, q.casefold(), offset)):
-                row = dict(json.loads(outcome), library=json.loads(metadata))
+            for sid, metadata, outcome, kept in db.execute(query, (view == 'upgrades', VERSION, status, status, q, q.casefold(), offset)):
+                row = dict(json.loads(outcome), library=json.loads(metadata), kept=bool(kept))
                 if row['status'] == 'recommend':
                     row.update(best=best_result(g.store.inspect(sid)),
                                link=handoff(row['library'], row['selected_id']))
@@ -141,7 +150,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             abort(404)
         key = data['library']['id'], data['territory']
         best = best_result(data)
-        return render_template('offline.html', view='album', data=data, best=best,
+        db = g.store._db
+        kept = db.execute(f"SELECT 1 FROM ({_retained(db)}) WHERE snapshot_id=?", (sid,)).fetchone()
+        return render_template('offline.html', view='album', data=data, best=best, kept=bool(kept),
                                link=handoff(data['library'], best and best['tidal_id']),
                                watch=g.watch.get(*key), history=g.watch.history(*key))
 

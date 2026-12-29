@@ -72,7 +72,7 @@ class MigrationTests(unittest.TestCase):
         self.request('ceiling', 2)
         self.available()
         self.change('UPDATE catalog_control SET blocked_until=2000,next_request_at=5000,backoff_level=2')
-        self.change('INSERT INTO discovery_schedule VALUES(1,4500)')
+        self.change('INSERT INTO discovery_schedule VALUES(1,7100)')
         self.change("INSERT INTO discovery_failures(scan_id,album_id,next_retry_at) VALUES('scan',1,5500)")
         original = self.source.read_bytes(), self.base.read_bytes()
         dry = self.run_copy()
@@ -89,7 +89,10 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(watches.get(1, 'US')['next_check_at'], 250 + 3600000)
             self.assertEqual(watches.get(1, 'US')['requested_at'], 200)
             self.assertEqual([r['at'] for r in watches.history(1, 'US')], [250, 200, 150, 100])
-            self.assertEqual(done['cooldown_until'], 5500)
+            self.assertEqual(done['cooldown_until'], 5000)
+            self.assertEqual(store._db.execute('SELECT next_retry_at FROM v1_deadlines').fetchone(), (5500,))
+            self.assertEqual(store._db.execute('SELECT discovery_due FROM watch_settings').fetchone(), (7100,))
+            self.assertEqual(store._db.execute('SELECT backoff_level FROM discovery_settings').fetchone(), (2,))
             self.assertEqual(watches.get(3, 'US')['notified_at'], 300)
         self.change("UPDATE tidal_watch SET acknowledged_at=600 WHERE request_id='found'")
         delta = self.out.with_name('delta.sqlite')
@@ -133,6 +136,72 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(self.run_copy(delta, self.out)['published'])
         with EvidenceStore(delta) as store:
             self.assertEqual(store._db.execute('SELECT count(*) FROM catalog_suppressions').fetchone()[0], 0)
+
+    def test_watch_and_discovery_preferences_survive_restart(self):
+        self.request('pref', 1)
+        for name, value in [('tidal_watch', dict(enabled=False, hours=12)),
+                            ('discovery', dict(request_spacing_seconds=8))]:
+            self.change('INSERT INTO preferences VALUES(?,?)', (name, json.dumps(value)))
+        self.assertTrue(self.run_copy(self.out)['published'])
+        with EvidenceStore(self.out) as store:
+            watches = Watchlist(store)
+            self.assertFalse(watches.enabled)
+            self.assertEqual(watches.interval, 12 * 3600000)
+            self.assertIsNone(watches.get(1, 'US')['next_check_at'])
+            config, = store._db.execute('SELECT config FROM discovery_settings').fetchone()
+            self.assertEqual(json.loads(config)['request_spacing_seconds'], 8)
+
+    def test_recover_only_verified_missing_library_links(self):
+        self.request('verified', 6, release='mb')
+        lib = dict(library(), id=6, file_count=1, track_count=1)
+        tracks = lib.pop('tracks')
+        with EvidenceStore(self.base) as store:
+            store.ingest(lib, [], territory='US')
+        tracks[0]['has_file'] = True
+        saved = dict(lib, tracks=tracks, complete=True, tracked_release=dict(foreignReleaseId='mb'))
+        self.change("INSERT INTO edition_matches(run_id,album_id,result_json) VALUES('verified',6,?)",
+                    (json.dumps(dict(library=saved)),))
+        self.change("INSERT INTO lidarr_albums(album_id,artist_id,summary_json,files_json) VALUES(6,1,?,?)",
+                    (json.dumps(lib), json.dumps(lib['files'])))
+        self.assertTrue(self.run_copy(self.out)['repeat_verified'])
+        with EvidenceStore(self.out) as store:
+            watch = Watchlist(store).get(6, 'US')
+            self.assertEqual(watch['status'], 'waiting')
+            proof = store.inspect(watch['snapshot_id'])
+            self.assertIsNone(proof['observed_at'])
+            self.assertEqual(proof['library']['tracks'], tracks)
+        self.change('UPDATE lidarr_albums SET files_json=?', (json.dumps([dict(id=9)]),))
+        self.assertIn('release_changed', [issue[0] for issue in self.run_copy()['issues']])
+
+    def test_keep_current_is_bound_to_snapshot_not_a_permanent_hold(self):
+        self.change("INSERT INTO backlog_batches(id,scan_id,country,created_at) VALUES('b','scan','US',1)")
+        item = dict(library=library())
+        self.change("INSERT INTO discovery_items VALUES('scan',1,'ready',?)", (json.dumps(item),))
+        self.change("""INSERT INTO backlog_resolutions(album_id,country,decision,fingerprint,
+                       details_json,batch_id,created_at) VALUES(1,'US','keep_current',?,'{}','b',20)""",
+                    (BacklogService(None).fingerprint(item),))
+        self.assertEqual(self.run_copy(self.out)['backlog'], {'retained': 1})
+        with EvidenceStore(self.out) as store:
+            self.assertEqual(store._db.execute('SELECT count(*) FROM catalog_suppressions').fetchone(), (0,))
+            self.assertTrue(store._db.execute('SELECT snapshot_id FROM v1_backlog').fetchone()[0])
+        item['library']['files'][0]['id'] = 8
+        self.change("UPDATE discovery_items SET result_json=?", (json.dumps(item),))
+        self.assertEqual(self.run_copy(base=self.out)['backlog'], {'recheck_changed': 1})
+
+    def test_closed_job_must_have_finished_cleanup_if_held(self):
+        self.available()
+        self.change("INSERT INTO download_authorizations VALUES('auth','found',NULL,'{}','complete',101)")
+        self.change("""INSERT INTO download_jobs(id,authorization_id,run_id,album_id,confirmation_id,state)
+                       VALUES('job','auth','found',3,'confirmation','complete')""")
+        self.assertFalse(self.run_copy()['ready'])
+        self.change("UPDATE runs SET lifecycle='abandoned'")
+        self.assertEqual(self.run_copy()['jobs'], {'closed_without_decision': 1})
+        self.change("UPDATE download_jobs SET state='held'")
+        self.change("""INSERT INTO import_decisions(job_id,decision,decided_at,state,cleanup_state)
+                       VALUES('job','rejected',120,'rejected','pending')""")
+        self.assertFalse(self.run_copy()['ready'])
+        self.change("UPDATE import_decisions SET cleanup_state='complete'")
+        self.assertEqual(self.run_copy()['jobs'], {'closed_held_cleaned': 1})
 
     def test_cli_dry_run_and_explicit_new_destination(self):
         self.request('cli', 1, country='')

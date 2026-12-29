@@ -4,7 +4,16 @@ import time
 
 from .offline_store import VERSION
 
+_SETTINGS = """CREATE TABLE IF NOT EXISTS watch_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
+    hours INTEGER NOT NULL, discovery_due INTEGER NOT NULL)"""
+
+_DISCOVERY = """CREATE TABLE IF NOT EXISTS discovery_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL, backoff_level INTEGER NOT NULL)"""
+
 _SCHEMA = (
+    _DISCOVERY,
+    _SETTINGS,
     """CREATE TABLE IF NOT EXISTS watches (
         album_id INTEGER NOT NULL, territory TEXT NOT NULL, active INTEGER NOT NULL,
         snapshot_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL,
@@ -49,6 +58,31 @@ def _status(decision):
             'incomplete': 'incomplete', 'review': 'review'}[decision]
 
 
+def set_discovery_settings(store, settings, *, backoff_level=0):
+    """Validate the detached v1 policy during migration. No v1 runtime dependency."""
+    from .settings import BOUNDS
+    if (not isinstance(settings, dict) or type(backoff_level) is not int or not 0 <= backoff_level <= 5
+            or any(type(settings.get(key)) is not int or not low <= settings[key] <= high
+                   for key, (low, high) in BOUNDS.items())
+            or settings['wait_min_minutes'] > settings['wait_max_minutes']):
+        raise ValueError('Invalid migrated discovery settings')
+    with store.atomic():
+        store._db.execute(_DISCOVERY)
+        store._db.execute('INSERT OR REPLACE INTO discovery_settings VALUES (1,?,?)',
+                          (json.dumps({key: settings[key] for key in BOUNDS}, sort_keys=True), backoff_level))
+
+
+def set_watch_settings(store, *, enabled, hours, discovery_due=0):
+    """Persist the owner's cadence and ordinary discovery deadline during migration."""
+    if (type(enabled) is not bool or type(hours) is not int or not 1 <= hours <= 720
+            or type(discovery_due) is not int or discovery_due < 0):
+        raise ValueError('Invalid migrated watch settings')
+    with store.atomic():
+        store._db.execute(_SETTINGS)
+        store._db.execute('INSERT OR REPLACE INTO watch_settings VALUES (1,?,?,?)',
+                          (enabled, hours, discovery_due))
+
+
 class Watchlist:
     """Use a dedicated offline EvidenceStore, with all times in epoch milliseconds."""
 
@@ -56,12 +90,19 @@ class Watchlist:
         if type(interval_ms) is not int or interval_ms < 1:
             raise ValueError('Expected positive recheck interval')
         self.clock = clock or (lambda: time.time_ns() // 1000000)
+        self.enabled = True
+        self.discovery_due = 0
         self.interval = interval_ms
         self.store = store
         self.db = store._db
         with store.atomic():
             for statement in _SCHEMA:
                 self.db.execute(statement)
+            settings = self.db.execute('SELECT enabled,hours,discovery_due FROM watch_settings').fetchone()
+            if settings:
+                self.enabled = bool(settings[0])
+                self.interval = settings[1] * 3600000
+                self.discovery_due = settings[2]
 
     def _entries(self, clause, params=()):
         cursor = self.db.execute(_ENTRY + clause, params)
@@ -116,7 +157,7 @@ class Watchlist:
         return sid, _status(json.loads(outcome)['status']), checked
 
     def _deadline(self, status, now):
-        return None if status in ('paused', 'available') else now + self.interval
+        return None if not self.enabled or status in ('paused', 'available') else now + self.interval
 
     def watch(self, album_id, territory):
         key = album_id, territory.upper()
@@ -210,7 +251,7 @@ class Watchlist:
             changed = self.db.execute("""
                 UPDATE watches SET status='error',next_check_at=?
                 WHERE album_id=? AND territory=? AND active=1 AND status NOT IN ('paused','available')""",
-                (now + min(3600000, self.interval), *key))
+                (now + min(3600000, self.interval) if self.enabled else None, *key))
             if changed.rowcount:
                 self._event(key, 'error', now)
             return self.get(*key)
@@ -220,8 +261,8 @@ class Watchlist:
         now = self.clock()
         if self.db.execute('SELECT 1 FROM catalog_cooldown WHERE until_ms>?', (now,)).fetchone():
             return []
-        keys = {(album, country.upper()) for album, country in discovery}
+        keys = {(album, country.upper()) for album, country in discovery if now >= self.discovery_due}
         for entry in self.entries():
-            if entry['next_check_at'] is not None and entry['next_check_at'] <= now:
+            if self.enabled and entry['next_check_at'] is not None and entry['next_check_at'] <= now:
                 keys.add((entry['album_id'], entry['territory']))
         return [key for key in sorted(keys) if self._latest(key)[1] != 'paused']

@@ -13,7 +13,8 @@ import time
 
 from .backlog import BacklogService
 from .offline_store import EvidenceStore, VERSION
-from .offline_watch import LATEST_SQL, Watchlist
+from .offline_watch import LATEST_SQL, Watchlist, set_discovery_settings, set_watch_settings
+from .settings import discovery_settings
 
 _HOUR = 3600000
 _SCHEMA = (
@@ -24,7 +25,8 @@ _SCHEMA = (
         PRIMARY KEY(source_id,event,at))""",
     """CREATE TABLE IF NOT EXISTS v1_backlog (
         source_id INTEGER PRIMARY KEY, album_id INTEGER, territory TEXT, decision TEXT,
-        created_at INTEGER, expires_at INTEGER, undone_at INTEGER, fingerprint TEXT)""",
+        created_at INTEGER, expires_at INTEGER, undone_at INTEGER, fingerprint TEXT,
+        disposition TEXT, snapshot_id TEXT)""",
     """CREATE TABLE IF NOT EXISTS catalog_suppressions (
         album_id INTEGER NOT NULL, territory TEXT NOT NULL, snapshot_id TEXT NOT NULL,
         until_ms INTEGER NOT NULL, PRIMARY KEY(album_id,territory))""",
@@ -93,7 +95,35 @@ def _active(row):
                   and row['confirmation_id'] == row['current_confirmation'])))
 
 
-def _watch_group(watches, key, records, settings, issues):
+def _recover_release(src, watches, key, request, lib):
+    """Fill absent track links only from this request's own plan and the same files."""
+    row = src.execute("""SELECT e.result_json,l.summary_json,l.files_json FROM edition_matches e
+                         JOIN lidarr_albums l ON l.album_id=e.album_id
+                         WHERE e.run_id=? AND e.album_id=? AND l.available AND l.error IS NULL""",
+                      (request['run_id'], key[0])).fetchone()
+    if not row or not row[2] or lib.get('tracks') or lib.get('tracked_release'):
+        return False
+    saved = json.loads(row[0]).get('library') or {}
+    summary = json.loads(row[1])
+    release = saved.get('tracked_release') or {}
+    if (not saved.get('complete') or saved.get('release_ambiguous')
+            or release.get('foreignReleaseId') != request['release_id']
+            or any(not lib.get(k) or lib[k] != saved.get(k) or lib[k] != summary.get(k)
+                   for k in ('id', 'artist', 'title', 'file_count', 'track_count'))):
+        return False
+    tracks = saved.get('tracks') or []
+    ids = {t.get('file_id') for t in tracks if t.get('has_file')}
+    if (not all(ids) or len(ids) != len(tracks) or len(ids) != lib['track_count']
+            or any(len(files) != len(ids) or {f.get('id') for f in files} != ids
+                   for files in (lib.get('files') or [], saved.get('files') or [], json.loads(row[2])))):
+        return False
+    # No catalog observation was made. Leave the search time and completeness unknown.
+    watches.store.ingest(dict(lib, tracks=tracks, tracked_release=release,
+                              observed_at=saved.get('observed_at')), [], territory=key[1])
+    return True
+
+
+def _watch_group(src, watches, key, records, settings, issues):
     db = watches.db
     try:
         sid, decision, _ = watches._latest(key)
@@ -103,8 +133,10 @@ def _watch_group(watches, key, records, settings, issues):
     winner = max(records, key=lambda r: (bool(_active(r)), r['requested_at'], r['id']))
     lib = watches.store.inspect(sid)['library']
     if winner['release_id'] and winner['release_id'] != (lib.get('tracked_release') or {}).get('foreignReleaseId'):
-        issues.append(['release_changed', winner['id']])
-        return
+        if not _recover_release(src, watches, key, winner, lib):
+            issues.append(['release_changed', winner['id']])
+            return
+        sid, decision, _ = watches._latest(key)
     prior = dict(db.execute('SELECT source_id,evidence FROM v1_requests WHERE album_id=? AND territory=?', key))
     current = {r['id']: json.dumps(r, sort_keys=True) for r in records}
     if prior == current:
@@ -166,17 +198,25 @@ def _backlog(src, watches, now, issues):
     for row in src.execute("""SELECT r.id,r.album_id,r.country,r.decision,r.created_at,r.expires_at,
               coalesce(r.undone_at,b.undone_at) AS undone,r.fingerprint,b.scan_id
               FROM backlog_resolutions r JOIN backlog_batches b ON r.batch_id=b.id ORDER BY r.id"""):
-        db.execute('INSERT OR REPLACE INTO v1_backlog VALUES(?,?,?,?,?,?,?,?)', tuple(row)[:8])
+        initial = 'undone' if row['undone'] is not None else 'superseded'
+        db.execute('INSERT OR REPLACE INTO v1_backlog VALUES(?,?,?,?,?,?,?,?,?,NULL)',
+                   (*tuple(row)[:8], initial))
         if row['undone'] is None:
             latest[row['album_id'],row['country']] = row
     dispositions = Counter()
+
+    def record(row, disposition, sid=None):
+        dispositions[disposition] += 1
+        db.execute('UPDATE v1_backlog SET disposition=?,snapshot_id=? WHERE source_id=?',
+                   (disposition, sid, row['id']))
+
     for key, row in latest.items():
         expiry = row['expires_at']
         if expiry is not None and expiry <= now:
-            dispositions['expired'] += 1
+            record(row, 'expired')
             continue
         if row['decision'] in ('no_match', 'no_lossless'):
-            dispositions['recheck_catalog'] += 1
+            record(row, 'recheck_catalog')
             continue
         item = src.execute('SELECT result_json FROM discovery_items WHERE scan_id=? AND album_id=?',
                            (row['scan_id'], key[0])).fetchone()
@@ -188,8 +228,13 @@ def _backlog(src, watches, now, issues):
         evidence = json.loads(item[0]) if item else {}
         lib = watches.store.inspect(sid)['library']
         fingerprint = BacklogService(None, key[1]).fingerprint
-        if (not item or not lib.get('files') or fingerprint(evidence) != row['fingerprint']
-                or fingerprint(dict(evidence, library=lib, library_evidence=lib)) != row['fingerprint']):
+        changed = (not item or not lib.get('files') or fingerprint(evidence) != row['fingerprint']
+                or fingerprint(dict(evidence, library=lib, library_evidence=lib)) != row['fingerprint'])
+        if row['decision'] == 'keep_current':
+            # This acknowledges one fingerprint. Never suppress future discovery.
+            record(row, 'recheck_changed' if changed else 'retained', sid)
+            continue
+        if changed:
             issues.append(['backlog_evidence_changed', row['id']])
             continue
         if not expiry:
@@ -201,7 +246,7 @@ def _backlog(src, watches, now, issues):
             continue
         db.execute('INSERT INTO catalog_suppressions VALUES(?,?,?,?)', (*key, sid, expiry))
         db.execute('INSERT INTO v1_snoozes VALUES(?,?,?,?)', (*key, sid, expiry))
-        dispositions['suppressed'] += 1
+        record(row, 'suppressed', sid)
     return dict(dispositions)
 
 
@@ -211,6 +256,10 @@ def _transfer(src, store, territory, now):
     watches = Watchlist(store)
     for sql in _SCHEMA:
         db.execute(sql)
+    columns = {row[1] for row in db.execute('PRAGMA table_info(v1_backlog)')}
+    for name in ('disposition', 'snapshot_id'):
+        if name not in columns:
+            db.execute('ALTER TABLE v1_backlog ADD COLUMN ' + name + ' TEXT')
     for sid in store.snapshot_ids():
         store.replay(sid)
     visible = db.execute(f"""SELECT count(*) FROM ({LATEST_SQL}) s
@@ -221,9 +270,23 @@ def _transfer(src, store, territory, now):
     for table in ('runs', 'edition_confirmations', 'workflow_events', 'download_jobs', 'import_decisions',
                   'tidal_add_requests', 'tidal_watch', 'backlog_resolutions'):
         counts[table] = src.execute('SELECT count(*) FROM ' + table).fetchone()[0]
+    jobs = Counter()
+    for state, lifecycle, decision, cleanup in src.execute("""
+            SELECT j.state,r.lifecycle,i.state,i.cleanup_state FROM download_jobs j
+            JOIN runs r ON r.id=j.run_id LEFT JOIN import_decisions i ON i.job_id=j.id"""):
+        closed = lifecycle in ('archived', 'abandoned')
+        terminal = decision in ('imported', 'rejected') and cleanup == 'complete'
+        if state == 'complete' and closed and decision is None:
+            jobs['closed_without_decision'] += 1
+        elif state == 'held' and closed and terminal:
+            jobs['closed_held_cleaned'] += 1
+        elif state == 'complete' and terminal:
+            jobs['complete_cleaned'] += 1
+        else:
+            jobs['unfinished'] += 1
+    if jobs['unfinished']:
+        issues.append(['unfinished_download_jobs', jobs['unfinished']])
     for table, condition in [
-        ('download_jobs', "state<>'complete' OR NOT EXISTS (SELECT 1 FROM import_decisions i "
-                          "WHERE i.job_id=download_jobs.id AND i.state IN ('imported','rejected'))"),
         ('download_authorizations', "state<>'complete'"),
         ('storage_reservations', "state='reserved'"),
         ('download_operation_intents', "state IN ('prepared','unknown')"),
@@ -236,18 +299,20 @@ def _transfer(src, store, territory, now):
             issues.append(['unfinished_' + table, count])
     control = dict(src.execute('SELECT * FROM catalog_control WHERE id=1').fetchone())
     schedule = src.execute('SELECT next_check_at FROM discovery_schedule WHERE id=1').fetchone()
-    watches.defer(max(control['blocked_until'], control['next_request_at'], schedule[0] if schedule else 0))
+    watches.defer(max(control['blocked_until'], control['next_request_at']))
+    db.execute("DELETE FROM v1_deadlines")
     for row in src.execute("""SELECT scan_id,album_id,last_attempt_at,last_success_at,next_retry_at,held
                               FROM discovery_failures"""):
         db.execute('INSERT OR REPLACE INTO v1_deadlines VALUES(?,?,?,?,?,?)', tuple(row))
         if row['held']:
             issues.append(['held_retry', row['album_id']])
-        if row['next_retry_at'] and row['next_retry_at'] > now:
-            watches.defer(row['next_retry_at'])
     pref = src.execute("SELECT value_json FROM preferences WHERE name='tidal_watch'").fetchone()
     settings = json.loads(pref[0]) if pref else {'enabled': True, 'hours': 24}
     if type(settings['enabled']) is not bool or type(settings['hours']) is not int or not 1 <= settings['hours'] <= 720:
         raise ValueError('Invalid v1 watch preference')
+    set_watch_settings(store, enabled=settings['enabled'], hours=settings['hours'],
+                       discovery_due=schedule[0] if schedule else 0)
+    set_discovery_settings(store, discovery_settings(src), backoff_level=control['backoff_level'])
     groups = defaultdict(list)
     for item in src.execute(_REQUESTS):
         row = dict(item)
@@ -262,12 +327,12 @@ def _transfer(src, store, territory, now):
             continue
         groups[row['album_id'],country].append(row)
     for key, items in groups.items():
-        _watch_group(watches, key, items, settings, issues)
+        _watch_group(src, watches, key, items, settings, issues)
     backlog = _backlog(src, watches, now, issues)
     mapped = db.execute('SELECT count(*) FROM v1_requests').fetchone()[0]
     if mapped != counts['tidal_add_requests']:
         issues.append(['request_count_mismatch', counts['tidal_add_requests'], mapped])
-    return dict(source_counts=counts, visible_albums=visible, mapped=mapped, watch_keys=len(groups),
+    return dict(source_counts=counts, jobs=dict(jobs), visible_albums=visible, mapped=mapped, watch_keys=len(groups),
                 watch_events=db.execute('SELECT count(*) FROM v1_events').fetchone()[0],
                 cooldown_until=db.execute('SELECT until_ms FROM catalog_cooldown').fetchone()[0],
                 prior_backoff=control['backoff_level'], watch_settings=settings,
@@ -278,7 +343,7 @@ def _state_digest(db):
     """Compare logical contents, including event timestamps and their ordering."""
     digest = hashlib.sha256()
     for name in ('watches', 'watch_events', 'catalog_cooldown', 'catalog_suppressions',
-                 'v1_requests', 'v1_events', 'v1_deadlines', 'v1_backlog', 'v1_snoozes'):
+                 'watch_settings', 'discovery_settings', 'v1_requests', 'v1_events', 'v1_deadlines', 'v1_backlog', 'v1_snoozes'):
         digest.update(name.encode())
         for row in db.execute(f'SELECT * FROM {name} ORDER BY 1,2'):
             digest.update(json.dumps(row).encode())

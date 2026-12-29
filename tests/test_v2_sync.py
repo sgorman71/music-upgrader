@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from music_upgrader.adapters import LidarrClient, TidarrCatalogClient
 from music_upgrader.offline_store import EvidenceStore
+from music_upgrader.offline_watch import set_discovery_settings, set_watch_settings
 from music_upgrader.v2_sync import DAY, HOUR, Scheduler, SyncConfig, set_paused, status
 
 
@@ -42,6 +43,7 @@ class SyncTests(unittest.TestCase):
                                  enabled=True, lidarr_limit=50, tidarr_limit=20)
         self.now = 1000
         self.calls = []
+        self.times = []
         self.provider = fixtures()
         self.restart()
 
@@ -60,6 +62,7 @@ class SyncTests(unittest.TestCase):
             self.assertNotIn('X-api-key', request.headers)
             self.assertIn('countryCode=US', url.query)
         self.calls.append(url.path)
+        self.times.append(self.now)
         response = self.provider[url.path]
         if isinstance(response, HTTPError):
             raise response
@@ -79,6 +82,12 @@ class SyncTests(unittest.TestCase):
 
     def latest(self):
         return self.store.inspect(list(self.store.snapshot_ids())[-1])
+
+    def test_status_remains_read_only_during_an_inventory_write(self):
+        with EvidenceStore(self.path) as reader, self.store.atomic():
+            self.store._db.execute("UPDATE sync_state SET state='running'")
+            reader._db.execute('PRAGMA query_only=ON')
+            self.assertTrue(status(reader)['paused'])
 
     def test_disabled_pause_incremental_and_restart(self):
         self.assertTrue(status(self.store)['paused'])
@@ -193,3 +202,129 @@ class SyncTests(unittest.TestCase):
         self.restart()
         self.assertEqual(self.scheduler.tick(), 'budget')
         self.assertEqual(len(self.calls), 5)
+
+    def seed(self, aid=1, bits=16, **overrides):
+        prior = dict(id=aid, artist='Band', title='Record', artist_id=2,
+                     file_count=1, track_count=1, tracks=[dict(title='Song', file_id=5)],
+                     files=[dict(id=5, codec='FLAC', bits=bits, sample_rate_hz=44100)])
+        prior.update(overrides)
+        return self.store.ingest(prior, [], territory='US', search_complete=True)
+
+    def test_first_inventory_staggers_unchanged_imports_and_detects_removals(self):
+        self.seed()
+        self.seed(2)
+        self.seed(3)
+        self.provider['/api/v1/album'].extend([dict(id=2, statistics=None), dict(id=4)])
+        self.assertEqual(self.start(), 'idle')
+        self.assertEqual(self.calls, ['/api/v1/album'])
+        self.assertEqual(self.latest()['decision']['status'], 'unavailable')
+        self.assertEqual(self.latest()['library']['id'], 3)
+        self.assertEqual(self.store.counts()['snapshots'], 4)
+        due, = self.store._db.execute('SELECT due FROM sync_queue').fetchone()
+        self.assertTrue(self.now + HOUR <= due < self.now + 7 * DAY)
+        self.restart()
+        self.now = due
+        if due >= 1000 + 6 * HOUR:
+            self.scheduler.tick()
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+
+    def test_changed_import_does_not_wait_for_stagger(self):
+        self.seed(bits=24, file_count=2)
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+
+    def test_ceiling_import_waits_for_change(self):
+        self.seed(bits=24)
+        self.provider = fixtures(24)
+        self.assertEqual(self.start(), 'idle')
+        self.now += 8 * DAY
+        self.assertEqual(self.start(), 'idle')
+        self.assertEqual(len(self.calls), 2)
+        self.provider = fixtures()
+        self.now += 6 * HOUR
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+
+    def test_disabled_watch_deadline_does_not_trigger_catalog_traffic(self):
+        self.seed()
+        self.scheduler.watch.watch(1, 'US')
+        self.store._db.execute('UPDATE watches SET next_check_at=1')
+        set_watch_settings(self.store, enabled=False, hours=24)
+        self.restart()
+        self.assertFalse(self.scheduler.watch.enabled)
+        self.assertEqual(self.start(), 'idle')
+        self.assertEqual(self.scheduler.watch.due(), [])
+        self.assertIsNone(self.scheduler.watch.failed(1, 'US')['next_check_at'])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_watch_preference_survives_repeated_checks_and_discovery_delay(self):
+        self.seed()
+        set_watch_settings(self.store, enabled=True, hours=2, discovery_due=self.now + DAY)
+        self.restart()
+        self.assertEqual(self.scheduler.watch.interval, 2 * HOUR)
+        due = self.scheduler.watch.watch(1, 'US')['next_check_at']
+        self.assertEqual(due, self.now + 2 * HOUR)
+        self.assertEqual(self.start(), 'idle')
+        self.now = due
+        self.provider['/proxy/tidal/v2/search'] = {'albums': dict(totalNumberOfItems=0, items=[])}
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.scheduler.watch.get(1, 'US')['next_check_at'], self.now + 2 * HOUR)
+
+    def test_retry_deadlines_only_block_their_album(self):
+        self.store._db.execute('CREATE TABLE v1_deadlines(album_id,held,next_retry_at)')
+        self.store._db.execute('INSERT INTO v1_deadlines VALUES(1,0,5000)')
+        self.provider['/api/v1/album'].append(dict(self.provider['/api/v1/album/1'], id=2))
+        set_paused(self.store, False)
+        self.scheduler.tick()
+        self.assertEqual(self.scheduler._next()[0], 2)
+        self.now = 5000
+        self.assertEqual(self.scheduler._next()[0], 1)
+
+    def apply_policy(self, **overrides):
+        policy = dict(albums_per_batch=10, requests_per_batch=60, request_spacing_seconds=8,
+                      wait_min_minutes=20, wait_max_minutes=30, recheck_days=30)
+        set_discovery_settings(self.store, dict(policy, **overrides))
+        self.restart()
+
+    def test_migrated_policy_spaces_requests_and_honors_album_cap_on_restart(self):
+        self.apply_policy(albums_per_batch=1)
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(self.times[-1] - self.times[-3], 16000)
+        state = status(self.store)
+        self.assertEqual(state['recheck_days'], 30)
+        self.assertEqual(self.store._db.execute('SELECT due FROM sync_queue').fetchone()[0],
+                         self.now + 30 * DAY)
+        self.assertEqual((state['batch_albums'], state['batch_requests']), (1, 3))
+        self.assertTrue(20 * 60000 <= state['batch_until'] - self.now <= 30 * 60000)
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'batch_wait')
+        self.now = state['batch_until']
+        self.assertEqual(self.scheduler.tick(), 'idle')
+        self.assertEqual(status(self.store)['batch_requests'], 0)
+        self.assertEqual(status(self.store)['tidarr_used'], 3)
+
+    def test_migrated_request_batch_checkpoint_reuses_search(self):
+        self.apply_policy(requests_per_batch=2)
+        self.assertEqual(self.start(), 'batch_wait')
+        self.assertEqual(self.store.counts()['snapshots'], 0)
+        state = status(self.store)
+        self.assertEqual(state['batch_requests'], 2)
+        self.restart()
+        self.now = state['batch_until']
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.calls.count('/proxy/tidal/v2/search'), 1)
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+        self.assertEqual(status(self.store)['tidarr_used'], 3)
+
+    def test_migrated_429_uses_progressive_provider_backoff(self):
+        self.apply_policy()
+        self.provider['/proxy/tidal/v2/search'] = HTTPError('https://catalog.invalid', 429, 'Slow down',
+                                                            {'Retry-After': '30'}, BytesIO())
+        self.assertEqual(self.start(), 'cooldown')
+        self.assertEqual(status(self.store)['until_ms'], self.now + 90 * 60000)
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'cooldown')
+        self.now += 90 * 60000
+        self.assertEqual(self.scheduler.tick(), 'cooldown')
+        self.assertEqual(status(self.store)['until_ms'], self.now + 180 * 60000)
