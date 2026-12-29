@@ -1,5 +1,9 @@
 # Music Upgrader
 
+For the discovery-only service use the [v2 runtime and cutover guide](docs/v2-service.md). Build with Dockerfile.v2. The default Dockerfile and following coordinator instructions still describe v1.
+
+## Legacy coordinator
+
 Music Upgrader helps a single library administrator find potential audio upgrades, download selected editions through an existing Tidarr instance, and review measured results before importing through Lidarr. Python, SQLite and a server-rendered web interface track work across restarts; an HTTP CLI uses the same authenticated API.
 
 Automatic edition matching, candidate discovery and periodic catalog rechecks prepare upgrade plans. Downloads and imports require explicit actions.

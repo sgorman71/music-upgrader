@@ -17,15 +17,18 @@ class NoRedirect(HTTPRedirectHandler):
 
 CONTEXT_PATHS = ("Dockerfile", "requirements.lock", "src", "migrations", ".dockerignore")
 
-def image_tag(revision):
+V2_CONTEXT = ("Dockerfile.v2", "requirements.lock", "src", ".dockerignore")
+
+def image_tag(revision, *, v2=False):
     import re
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Expected full Git commit")
-    return "music-upgrader:" + revision[:12]
+    return ("music-upgrader-v2:" if v2 else "music-upgrader:") + revision[:12]
 
-def source_context(revision, cwd=None):
+def source_context(revision, cwd=None, *, v2=False):
+    paths = V2_CONTEXT if v2 else CONTEXT_PATHS
     image_tag(revision)
-    return subprocess.check_output(["git", "archive", "--format=tar", revision, *CONTEXT_PATHS], cwd=cwd)
+    return subprocess.check_output(["git", "archive", "--format=tar", revision, *paths], cwd=cwd)
 
 def consume_build(response):
     steps = 0
@@ -44,6 +47,7 @@ def consume_build(response):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--v2', action='store_true', help='Build the isolated discovery image only')
     parser.add_argument('--stack-file', type=Path, help='Complete reviewed stack manifest')
     parser.add_argument('--stack-id', type=int)
     parser.add_argument('--portainer-url', help='Portainer HTTP(S) origin, without /api')
@@ -62,6 +66,8 @@ def parse_args(argv=None):
         parser.error('a positive --endpoint-id and nonempty --endpoint-name are required')
     if not args.api_key_file and not args.keychain_service:
         parser.error('--api-key-file or --keychain-service is required')
+    if args.v2 and (args.stack_file or args.stack_id is not None):
+        parser.error('V2 builds cannot update a stack')
     if bool(args.stack_file) != (args.stack_id is not None) or (args.stack_id is not None and args.stack_id < 1):
         parser.error('--stack-file and a positive --stack-id must be supplied together')
     return args
@@ -85,7 +91,7 @@ def main():
     if subprocess.check_output(["git", "status", "--porcelain"]).strip():
         raise SystemExit("Commit relevant changes before building")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    tag = image_tag(revision)
+    tag = image_tag(revision, v2=args.v2)
     key = read_api_key(args)
     opener = build_opener(ProxyHandler({}), NoRedirect())
     def request(path, data=None, method="GET", content_type="application/json"):
@@ -97,8 +103,9 @@ def main():
     if not any(e["Id"] == args.endpoint_id and e["Name"] == args.endpoint_name for e in endpoints):
         raise SystemExit("Portainer endpoint identity does not match")
     # Explicit tracked source allowlist: never archive runtime state or credentials.
-    context = source_context(revision)
-    with request(f"/endpoints/{args.endpoint_id}/docker/build?t=" + tag + "&rm=1", context, "POST", "application/x-tar") as response:
+    context = source_context(revision, v2=args.v2)
+    recipe = "&dockerfile=Dockerfile.v2" if args.v2 else ""
+    with request(f"/endpoints/{args.endpoint_id}/docker/build?t=" + tag + "&rm=1" + recipe, context, "POST", "application/x-tar") as response:
         consume_build(response)
     with request(f"/endpoints/{args.endpoint_id}/docker/images/" + tag + "/json") as response:
         image = json.load(response)

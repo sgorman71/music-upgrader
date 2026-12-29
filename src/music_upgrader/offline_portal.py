@@ -45,7 +45,7 @@ def validate_link(template, token):
         raise ValueError('Invalid Tidarr URL template')
 
 
-def create_portal(path, search=None, edition=None):
+def create_portal(path, search=None, edition=None, *, configure=None):
     validate_link(search, '{query}')
     validate_link(edition, '{id}')
     if not Path(path).is_file():
@@ -61,8 +61,14 @@ def create_portal(path, search=None, edition=None):
         datetime.fromtimestamp(ms / 1000, timezone.utc).strftime('%d %b %Y · %H:%M UTC')
         if ms is not None else '—')
 
+    if configure is not None:
+        configure(app)
+
     @app.before_request
     def begin():
+        # The sign-in form has a separate, per-session token.
+        if request.endpoint in ('login', 'health'):
+            return
         if request.method == 'POST' and request.form.get('csrf') != token:
             abort(403)
         g.store = EvidenceStore(path)
@@ -118,7 +124,13 @@ def create_portal(path, search=None, edition=None):
                     row.update(best=best_result(g.store.inspect(sid)),
                                link=handoff(row['library'], row['selected_id']))
                 rows.append(row)
-        return render_template('offline.html', view=view, rows=rows[:30], more=len(rows)>30,
+        sync = None
+        cfg = app.config.get('SYNC_CONFIG')
+        if cfg and cfg.enabled and view in ('settings', 'watchlist', 'upgrades'):
+            from .v2_sync import status as sync_status
+            sync = dict(sync_status(g.store), lidarr_limit=cfg.lidarr_limit,
+                        tidarr_limit=cfg.tidarr_limit)
+        return render_template('offline.html', view=view, rows=rows[:30], more=len(rows)>30, sync=sync,
                                q=q, status=status, page=page)
 
     @app.get('/album/<sid>')
@@ -132,6 +144,19 @@ def create_portal(path, search=None, edition=None):
         return render_template('offline.html', view='album', data=data, best=best,
                                link=handoff(data['library'], best and best['tidal_id']),
                                watch=g.watch.get(*key), history=g.watch.history(*key))
+
+    if configure is not None:
+        @app.post('/settings/discovery')
+        def control_discovery():
+            cfg = app.config.get('SYNC_CONFIG')
+            if not cfg or not cfg.enabled:
+                abort(404)
+            action = request.form.get('action')
+            if action not in ('pause', 'resume'):
+                abort(400)
+            from .v2_sync import set_paused
+            set_paused(g.store, action == 'pause')
+            return redirect('/settings', 303)
 
     @app.post('/settings')
     def theme():

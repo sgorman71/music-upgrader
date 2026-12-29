@@ -1,0 +1,40 @@
+# Discovery service v2
+
+The v2 image runs one authenticated portal and an optional read-only scheduler. It owns a separate SQLite file. Lidarr owns library management, Tidarr provides the catalog and handles downloads, and Music Audit handles file verification and repairs. The v1 CLI, planning, acquisition and import APIs are absent from this image.
+
+## Build and start
+
+Use the existing locked Python environment for tests. From a clean repository revision run the commands below. The ordinary Dockerfile still targets the legacy coordinator.
+
+```sh
+scripts/check.sh
+python3 scripts/check-docs.py
+docker build -f Dockerfile.v2 -t "music-upgrader-v2:$(git rev-parse --short=12 HEAD)" .
+```
+
+Copy the [v2 stack example](v2.portainer.yaml) into private deployment configuration. Select the tested image, create a new private state directory owned by the container user and mount owner-readable admin password hash and session secret files. Use the effective password hash, including any existing override. Require at least 32 characters for the session secret. The [existing bootstrap instructions](deployment.md) describe secret creation. Keep provider keys out of arguments. Use trusted private access. Set the bind address and trusted host together, and enable --secure-cookie behind HTTPS. Never expose plain HTTP to the public internet.
+
+The default entry point is python -m music_upgrader.v2_runtime. It opens /state/discovery.sqlite and takes an exclusive process lock. It replays missing decision versions before serving the library. Health checks use /healthz and /readyz. Login at /login. After a restart, sign in again. The separate [offline preview](offline-benchmark.md) stays local and unauthenticated.
+
+## Enable read-only discovery
+
+The template starts with live access disabled. When authorized, add --enable-sync, --lidarr-url, --tidarr-url, --lidarr-api-key-file, optional --tidarr-api-key-file and positive limits --lidarr-limit and --tidarr-limit. Mount protected key files read-only. Use origins without paths or credentials. The default territory is US. Optional --tidarr-edition and --tidarr-search accept trusted browser URL templates containing {id} and {query} respectively. Confirm the actual route before enabling links.
+
+A new queue starts paused. Use Settings to resume or pause, see last sync and compare counts with limits. The limits count **cumulative attempts per database**, including failed attempts, and persist through restarts. Resume does not grant a new budget. To authorize another batch, add the approved increments to the spent totals in the private deployment configuration and restart with the same state. Lower or unchanged exhausted limits do not replenish the queue. Changing configuration does not clear an existing resume decision. For a quiet maintenance boot omit --enable-sync.
+
+One worker checks Lidarr inventory every six hours and queues albums with files. A cold start can queue the entire collection. First use a bounded allowance. Changed albums and due watches share the queue. Album rechecks normally occur weekly. Projected library evidence is cached for 15 minutes, catalog data for one hour. Calls are serialized and paced at most once per second. A verified all-24-bit FLAC album skips Tidarr. A missing or inconsistent baseline needs Lidarr reconciliation. A search is bounded at 50 pages and 20 detailed editions, with up to 2,000 tracks per edition. Partial results stay inconclusive. A provider cooldown defers the shared queue. Authentication failures pause discovery. Inspect the key or Tidarr session before resuming. No download is initiated from this portal.
+
+## Transfer and switch
+
+1. Keep the legacy database separate. Freeze v1 writes and create a consistent SQLite backup with no sidecars. Save the old manifest, protected configuration and image. Check active downloads, imports, staged files and cleanup first. Leave external services untouched.
+2. Start with a closed populated v2 inventory copy using the same territory. Use a trusted operator environment and detached copies. The migration tool accepts v1 schema 17 only and runs without provider access. This tool is intentionally outside the runtime image.
+
+```sh
+PYTHONPATH=src python3 scripts/rehearse-migration.py --detached-v1 inbox/v1.sqlite --detached-v2 inbox/v2.sqlite --territory US
+```
+
+3. Resolve all reported blockers. Confirm mapped albums, source request counts, confirmations, watch history, cooldowns and unresolved holds. Legacy permanent keep-current decisions need review. Old no-match and no-lossless decisions require fresh checks. Pending work is never copied into discovery jobs. The source remains the historical archive.
+4. Repeat with --output inbox/reconciled.sqlite to create a new file without overwriting an existing one. Verify the report and restore a backup in isolation. Keep secrets and data out of Git.
+5. With cutover approval, stop v1 scheduling, reconcile the final delta from frozen inputs, and bind v2 to the private portal address. Start with sync disabled. Verify login, counts, watch state and handoff. Enable one scheduler under the agreed limits. Confirm a bounded cycle and restart. Keep the portal free of new manual watch changes during this short check.
+6. If checks fail, stop v2 first and preserve its database and later request deadlines. Reconcile any changed watches and cooldowns manually before allowing v1 scheduling again. Restore the paired v1 image, manifest and backup. There is no automatic reverse migration.
+7. When the checks pass, retire only the inventoried v1 resources authorized for removal. Keep the verified offline recovery archive. Do not remove shared services, credentials, staged content or media. No fixed soak interval is required.

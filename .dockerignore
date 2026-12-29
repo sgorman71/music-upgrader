@@ -76,3 +76,11 @@ docs/**
 **/*.key
 
 **/settings.json
+
+# V2 uses a dedicated image and an explicit runtime module list.
+!Dockerfile.v2
+!src/music_upgrader/offline-ui/
+src/music_upgrader/offline-ui/**
+!src/music_upgrader/offline-ui/offline.html
+!src/music_upgrader/offline-ui/offline-style.html
+!src/music_upgrader/offline-ui/login-v2.html

@@ -17,7 +17,7 @@ class NasBuildTests(unittest.TestCase):
     def test_context_contains_source_but_not_unrelated_tracked_secrets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("Dockerfile", "requirements.lock", ".dockerignore", "src/app.py", "migrations/001.sql", "secrets/token", "audio/song.flac"):
+            for name in ("Dockerfile", "Dockerfile.v2", "requirements.lock", ".dockerignore", "src/app.py", "migrations/001.sql", "secrets/token", "audio/song.flac"):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("example")
@@ -33,6 +33,11 @@ class NasBuildTests(unittest.TestCase):
             self.assertIn("src/app.py", names)
             self.assertIn("migrations/001.sql", names)
             self.assertFalse(any(n.startswith(("secrets", "audio", ".git/")) for n in names))
+            archive = nas.source_context(revision, cwd=root, v2=True)
+            with tarfile.open(fileobj=io.BytesIO(archive)) as context:
+                self.assertIn("Dockerfile.v2", context.getnames())
+                self.assertNotIn("migrations/001.sql", context.getnames())
+            self.assertEqual(nas.image_tag(revision, v2=True), "music-upgrader-v2:" + revision[:12])
             self.assertEqual(nas.image_tag(revision), "music-upgrader:" + revision[:12])
 
     def test_rejects_unresolved_or_injected_revision(self):
@@ -56,6 +61,13 @@ class PortainerArgumentsTests(unittest.TestCase):
         self.assertEqual(args.endpoint_id, 7)
         self.assertEqual(args.endpoint_name, 'build-engine')
         self.assertEqual(args.portainer_url, 'https://portainer.example.invalid')
+
+    def test_v2_is_build_only(self):
+        from contextlib import redirect_stderr
+        args = self.valid_args() + ['--v2']
+        self.assertTrue(nas.parse_args(args).v2)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            nas.parse_args(args + ['--stack-file', 'stack.yaml', '--stack-id', '1'])
 
     def test_missing_or_unsafe_target_is_rejected(self):
         from contextlib import redirect_stderr

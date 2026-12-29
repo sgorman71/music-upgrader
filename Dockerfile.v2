@@ -1,0 +1,29 @@
+FROM python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src PATH=/opt/venv/bin:$PATH
+WORKDIR /app
+COPY requirements.lock /app/requirements.lock
+RUN python -m venv /opt/venv \
+    && sed '/^mutagen==/d' requirements.lock > /tmp/runtime.lock \
+    && python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/runtime.lock \
+    && python -m pip check
+COPY src/music_upgrader/__init__.py src/music_upgrader/authentication.py \
+     src/music_upgrader/adapters.py src/music_upgrader/metadata.py \
+     src/music_upgrader/policy.py src/music_upgrader/track_matching.py \
+     src/music_upgrader/offline_archive.py src/music_upgrader/offline_quality.py \
+     src/music_upgrader/offline_discovery.py src/music_upgrader/offline_store.py \
+     src/music_upgrader/offline_watch.py src/music_upgrader/offline_portal.py \
+     src/music_upgrader/v2_catalog.py src/music_upgrader/v2_sync.py \
+     src/music_upgrader/v2_runtime.py /app/src/music_upgrader/
+COPY src/music_upgrader/offline-ui/ /app/src/music_upgrader/offline-ui/
+ARG APP_UID=10001
+ARG APP_GID=10001
+RUN test "$APP_UID" -gt 0 && test "$APP_GID" -gt 0 \
+    && mkdir -p /state && chown "$APP_UID:$APP_GID" /state && chmod 700 /state \
+    && chmod -R a-w /app
+USER ${APP_UID}:${APP_GID}
+RUN python -m music_upgrader.v2_runtime --help > /dev/null \
+    && python -c 'from music_upgrader.v2_sync import SyncConfig, run'
+EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["python", "-c", "import http.client as h; c=h.HTTPConnection('127.0.0.1',8787,timeout=3); c.request('GET','/readyz'); raise SystemExit(c.getresponse().status!=200)"]
+ENTRYPOINT ["python", "-m", "music_upgrader.v2_runtime"]

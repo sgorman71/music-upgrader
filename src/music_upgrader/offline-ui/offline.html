@@ -26,11 +26,11 @@
 {% if status=='recommend' %} · Potential {{ 'hi-res' if best.catalog_tier=='HI_RES_LOSSLESS' else 'lossless' }} upgrade{% endif %}</p>
 {% endif %}
 {% if link %}<a href="{{ link[0] }}" rel="noreferrer noopener">{{ link[1] }} ↗</a>
-{% else %}<small>Tidarr links disabled offline</small>{% endif %}
+{% else %}<small>{{ 'Tidarr link not configured' if v2_runtime else 'Tidarr links disabled offline' }}</small>{% endif %}
 {% endif %}
 {% endmacro %}
 <a class="skip" href="#main-content">Skip to content</a><header><div class="wrap">
-<strong>♫ &nbsp; Music Upgrader</strong><small>Offline preview</small>
+<strong>♫ &nbsp; Music Upgrader</strong>{% if not v2_runtime %}<small>Offline preview</small>{% endif %}
 <nav aria-label="Main navigation">
 {% for key in ['upgrades','library','watchlist','settings'] %}
 <a href="{{ '/' if key=='upgrades' else '/'+key }}" {% if view==key %}aria-current="page"{% endif %}>{{ key|title }}{% if key=='watchlist' and g.alerts %} ({{ g.alerts }} new){% endif %}</a>
@@ -79,17 +79,26 @@
 <article><h2>Appearance</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Theme <select name="theme">{% for key in ['system','light','dark'] %}
 <option value="{{ key }}" {% if key==g.theme %}selected{% endif %}>{{ key|title }}</option>{% endfor %}</select></label><button>Save</button></form></article>
-<article><h2>Discovery</h2><p>Saved evidence only · Live checks off</p>
+<article><h2>Discovery</h2>
+{% if sync %}
+<p>{{ 'Paused' if sync.paused else sync.state|replace('_',' ')|capitalize }} · Last sync {{ sync.last_sync|utc }}</p>
+{% if sync.until_ms %}<p>Next allowed check · {{ sync.until_ms|utc }}</p>{% endif %}
+<p>Requests used · Lidarr {{ sync.lidarr_used }} of {{ sync.lidarr_limit }} · Tidarr {{ sync.tidarr_used }} of {{ sync.tidarr_limit }}</p>
+<form method="post" action="/settings/discovery"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="action" value="{{ 'resume' if sync.paused else 'pause' }}">{{ 'Resume' if sync.paused else 'Pause' }} discovery</button></form>
+{% else %}<p>Saved evidence only · Live checks off</p>{% endif %}
 <p>Watch interval · 7 days</p><p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
 <small>{{ version }}</small></article>
+{% if v2_runtime %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>{% endif %}
 {% else %}
 {% if view=='library' %}
 <form class="filter"><input aria-label="Artist or album" placeholder="Artist or album" name="q" value="{{ q }}">
 <select name="status" aria-label="Discovery status"><option value="">All outcomes</option>
 {% for code,label in labels.items() if code!='error' %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button>Filter</button></form>
-{% elif view=='watchlist' %}<p>Saved availability changes · Automatic lookups off</p>
-{% else %}<p>Possible improvements based on saved catalog quality.</p>{% endif %}
+{% elif view=='watchlist' %}<p>{{ 'Watching for newly available albums' if sync and not sync.paused else 'Saved availability changes · Automatic lookups off' }}</p>
+{% else %}<p>Possible improvements based on saved catalog quality.</p>
+{% if v2_runtime %}<small><a href="/settings">Discovery</a> · {{ 'Off' if not sync else 'Paused' if sync.paused else sync.state|capitalize }}{% if sync and sync.last_sync %} · Last sync {{ sync.last_sync|utc }}{% endif %}</small>{% endif %}{% endif %}
 {% for row in rows %}
 {% set lib=row if view=='watchlist' else row.library %}
 <article><div class="line"><div><a href="/album/{{ row.snapshot_id }}"><strong>{{ lib.title }}</strong></a>

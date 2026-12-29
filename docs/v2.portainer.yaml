@@ -1,0 +1,26 @@
+# Dedicated stack. Override the bind and trusted host together for private LAN use.
+services:
+  discovery:
+    image: music-upgrader-v2:REPLACE_WITH_COMMIT_TAG
+    user: "10001:10001"
+    command:
+      - --trusted-host
+      - 127.0.0.1
+    ports:
+      - "127.0.0.1:8788:8787"
+    volumes:
+      - /srv/music-upgrader-v2/state:/state
+      - /srv/music-upgrader-v2/secrets/admin-password-hash:/run/secrets/admin-password-hash:ro
+      - /srv/music-upgrader-v2/secrets/session-secret:/run/secrets/session-secret:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,nosuid,nodev,noexec
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    memswap_limit: 512m
+    stop_grace_period: 45s
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"

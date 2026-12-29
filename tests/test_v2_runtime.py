@@ -1,0 +1,111 @@
+"""Exercise only isolated disposable discovery databases."""
+from contextlib import redirect_stderr
+from io import StringIO
+from pathlib import Path
+import re
+import secrets
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from werkzeug.security import generate_password_hash
+
+from music_upgrader.offline_store import EvidenceStore
+from music_upgrader.v2_runtime import arguments, create_app, read_secret
+from test_offline_store import library, candidate
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.database = Path(tmp.name) / 'discovery.sqlite'
+        self.password = secrets.token_urlsafe()
+        self.settings = dict(password_hash=generate_password_hash(self.password, method='pbkdf2:sha256:1000'),
+                             session_secret=secrets.token_urlsafe(48))
+        self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Network')))
+
+    def client(self):
+        app = create_app(self.database, **self.settings)
+        app.testing = True
+        return app.test_client()
+
+    def login(self, client):
+        body = client.get('/login').text
+        csrf = re.search('name="csrf" value="([^"]+)"', body)[1]
+        self.assertEqual(client.post('/login', data={'password': self.password}).status_code, 403)
+        data = {'csrf': csrf, 'password': self.password}
+        self.assertEqual(client.post('/login', data=data).status_code, 303)
+
+    def test_protected_portal_and_logout(self):
+        client = self.client()
+        self.assertEqual(client.get('/healthz').status_code, 200)
+        self.assertEqual(client.get('/readyz').status_code, 200)
+        self.assertEqual(client.get('/', base_url='http://unexpected.invalid').status_code, 400)
+        with patch('music_upgrader.offline_portal.EvidenceStore', side_effect=AssertionError('DB')):
+            self.assertEqual(client.get('/library').location, '/login')
+            self.assertEqual(client.post('/settings').status_code, 403)
+        self.login(client)
+        self.assertEqual(client.get('/library').status_code, 200)
+        self.assertEqual(client.get('/plans').status_code, 404)
+        self.assertEqual(client.post('/settings/discovery').status_code, 403)
+        settings = client.get('/settings').text
+        self.assertNotIn('Offline preview', settings)
+        self.assertIn('/logout', settings)
+        token = re.search('name="csrf" value="([^"]+)"', settings)[1]
+        self.assertEqual(client.post('/logout').status_code, 403)
+        self.assertEqual(client.post('/logout', data={'csrf': token}).status_code, 303)
+        self.assertEqual(client.get('/library').location, '/login')
+
+    def test_replay_prior_version_once(self):
+        with EvidenceStore(self.database) as store:
+            store.ingest(library(), [candidate(8)], territory='US', search_complete=True, version='old')
+        client = self.client()
+        self.login(client)
+        self.assertIn('Record', client.get('/library').text)
+        self.client()
+        with EvidenceStore(self.database) as store:
+            self.assertEqual(store.counts()['decisions'], 2)
+
+    def test_default_off_and_owner_only_files(self):
+        self.assertFalse(arguments([]).enable_sync)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            arguments(['--enable-sync'])
+        path = self.database.with_name('session')
+        path.write_text(self.settings['session_secret'])
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            read_secret(path)
+        path.chmod(0o600)
+        self.assertEqual(read_secret(path), self.settings['session_secret'])
+
+    def test_pause_is_protected_and_durable(self):
+        from music_upgrader.v2_sync import SyncConfig, status
+        self.settings['sync_config'] = SyncConfig(
+            'https://lidarr.invalid', 'https://tidarr.invalid', secrets.token_hex(),
+            lidarr_limit=2, tidarr_limit=3, enabled=True)
+        client = self.client()
+        self.login(client)
+        page = client.get('/settings').text
+        self.assertIn('Resume', page)
+        token = re.search('name="csrf" value="([^"]+)"', page)[1]
+        for action in ('resume', 'pause'):
+            self.assertEqual(client.post('/settings/discovery', data={'action': action}).status_code, 403)
+            response = client.post('/settings/discovery', data={'action': action, 'csrf': token})
+            self.assertEqual(response.status_code, 303)
+            with EvidenceStore(self.database) as store:
+                values = status(store)
+                self.assertEqual(values['paused'], action == 'pause')
+                self.assertEqual(values['tidarr_used'] + values['lidarr_used'], 0)
+
+    def test_image_includes_assets_and_excludes_workflow(self):
+        repo = Path(__file__).resolve().parents[1]
+        rules = (repo / '.dockerignore').read_text().splitlines()
+        docker = (repo / 'Dockerfile.v2').read_text()
+        for asset in (repo / 'src/music_upgrader/offline-ui').glob('*.html'):
+            self.assertIn('!' + asset.relative_to(repo).as_posix(), rules)
+        self.assertIn('ENTRYPOINT ["python", "-m", "music_upgrader.v2_runtime"]', docker)
+        self.assertIn('--require-hashes', docker)
+        self.assertIn('USER ${APP_UID}:${APP_GID}', docker)
+        for blocked in ('worker.py', 'workflow.py', 'acquisition.py', 'COPY src/ ', 'ffmpeg'):
+            self.assertNotIn(blocked, docker)
