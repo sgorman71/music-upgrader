@@ -8,9 +8,11 @@ import re
 import sqlite3
 
 from . import offline_discovery as engine
+from .offline_quality import observation
 
 # Include decision and serialization dependencies. No mtime or working-tree path.
-_DEPENDENCIES = ('offline_discovery.py', 'track_matching.py', 'policy.py', 'offline_store.py')
+_DEPENDENCIES = ('offline_discovery.py', 'track_matching.py', 'policy.py', 'offline_store.py',
+                 'offline_quality.py', 'metadata.py', 'offline_archive.py')
 VERSION = 'discovery-1-' + hashlib.sha256(b'\0'.join(
     Path(__file__).with_name(name).read_bytes() for name in _DEPENDENCIES)).hexdigest()[:16]
 _APP = int.from_bytes(b'MUV2', 'big')
@@ -55,12 +57,20 @@ def _fields(record, names):
     return values
 
 
+def _quality_fields(record):
+    _fields(record, 'catalog_quality stream_ready available')
+    return observation(record)
+
+
 def _album(record):
     """Keep structured musical evidence, never file paths or legacy decisions."""
     album = _fields(record, 'id artist_id artist title version explicit available release_date '
                     'disc_count track_count file_count country catalog_quality complete observed_at '
                     'musicbrainz_release_group_id musicbrainz_release_id sync_error '
                     'evidence_source search_rank')
+    album.update(_quality_fields(record))
+    if 'search_quality' in record:
+        album['search_quality'] = _quality_fields(record['search_quality'])
     if album.get('evidence_source') not in (None, 'summary', 'calibration', 'direct'):
         raise ValueError('Invalid evidence source')
     rank = album.get('search_rank')
@@ -73,6 +83,9 @@ def _album(record):
                                   'explicit has_file file_id available')]:
         if record.get(key) is not None:
             album[key] = [_fields(item, names) for item in record[key]]
+            if key == 'tracks':
+                for saved, original in zip(album[key], record[key]):
+                    saved.update(_quality_fields(original))
     return album
 
 
@@ -257,6 +270,9 @@ class EvidenceStore:
             reason = 'search_incomplete' if complete is not True else 'candidate_incomplete'
         elif status in ('review', 'recommend', 'no_upgrade'):
             reason = _reason(decision['results'][0])
+            if status == 'no_upgrade' and any(r['hires_unverified'] and r['identity'] == 'matched'
+                                              for r in decision['results']):
+                reason = 'hires_unverified'
         outcome = dict(snapshot_id=snapshot_id, album_id=library['id'], territory=search['territory'],
                        version=version, status=status, reason=reason, selected_id=decision['selected_id'],
                        search_complete=complete, evidence_complete=decision['evidence_complete'],

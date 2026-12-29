@@ -34,6 +34,32 @@ python3 scripts/offline-discovery.py --db inbox/evidence.sqlite inspect SNAPSHOT
 
 These commands run locally with Python socket events blocked. The store checks the v2 SQLite application identifier before accepting an existing database. The archive and database contain private listening metadata. Keep both outside Git and out of logs. Inspection prints one album's evidence, including track lists.
 
+### Hi-Res catalog evidence
+
+For fresh detached US observations, parse each search result and album detail with
+`tidal_summary(raw, "US", include_quality_tags=True)` and each track with
+`track(raw, "tidal", include_quality_tags=True)`. Attach the validated complete track
+list to the detail and combine the two observations with
+`offline_archive.with_detail(summary, detail)` before ingesting. These parsers
+consume supplied metadata. They make no requests. The default v1 calls are unchanged.
+
+The saved `catalog_quality` is the original `audioQuality`. The separate
+`quality_tags` list contains sorted, distinct `mediaMetadata.tags` values.
+`search_quality` preserves the search evidence. Album detail and tracks retain
+their own tags, audio modes and availability. The decision's `catalog_tier`
+maps the exact `HIRES_LOSSLESS` tag to `HI_RES_LOSSLESS` even when
+`audioQuality` says `LOSSLESS`. A complete, consistent stereo edition can
+indicate a potential upgrade. Mixed track tiers, missing tags for a fresh
+lossless observation, unavailable tracks or conflicting evidence require review.
+Catalog metadata cannot establish the delivered bit depth or sample rate.
+
+Older archives lack the tag field. Legacy `HI_RES_LOSSLESS` labels remain usable.
+For comparison with prior runs, a legacy standard-resolution match with only
+`LOSSLESS` keeps its historical `no_upgrade` status. The reason
+`hires_unverified` and portal label “Matched · Hi-Res unverified” distinguish
+these from checked standard editions. A fresh catalog observation is needed
+before concluding that Hi-Res is absent.
+
 ### Replay contract
 
 - A trailing `(Bonus Track)` on either track title can pair an otherwise unique song. Original titles and extra tracks remain intact. Recording differences such as live versions or unreleased takes still require review for a potential upgrade.

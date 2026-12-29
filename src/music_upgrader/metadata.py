@@ -49,11 +49,22 @@ def summary(a):
     artist = a.get('artist') or {}
     return dict(id=positive_id(a.get('id')), artist_id=positive_id(a.get('artistId') or artist.get('id')), artist=text(artist.get('artistName')), title=text(a.get('title')), release_date=text(a.get('releaseDate')), track_count=count(stats.get('trackCount')), file_count=count(stats.get('trackFileCount', 0)), has_files=bool(count(stats.get('trackFileCount', 0))), any_release_ok=a.get('anyReleaseOk') is True, explicit=optional_bool(a.get('explicit')), disc_count=count(a.get('mediumCount')))
 
-def tidal_summary(a, country):
-    artists = a.get('artists') or [a.get('artist') or {}]
-    return dict(id=positive_id(a.get('id')), artist=', '.join((text(x.get('name')) for x in rows(artists))), title=text(a.get('title')), version=text(a.get('version')), release_date=text(a.get('releaseDate')), country=country, explicit=optional_bool(a.get('explicit')), track_count=count(a.get('numberOfTracks')), disc_count=count(a.get('numberOfVolumes')), catalog_quality=text(a.get('audioQuality')), audio_modes=modes(a.get('audioModes')), available=a.get('allowStreaming') if type(a.get('allowStreaming')) is bool else None)
+def _tag_evidence(raw):
+    from .offline_quality import labels
+    metadata = raw.get('mediaMetadata')
+    tags = metadata.get('tags') if isinstance(metadata, dict) else None
+    return dict(quality_tags=labels(tags), stream_ready=optional_bool(raw.get('streamReady')))
 
-def track(t, source):
+
+def tidal_summary(a, country, *, include_quality_tags=False):
+    artists = a.get('artists') or [a.get('artist') or {}]
+    result = dict(id=positive_id(a.get('id')), artist=', '.join((text(x.get('name')) for x in rows(artists))), title=text(a.get('title')), version=text(a.get('version')), release_date=text(a.get('releaseDate')), country=country, explicit=optional_bool(a.get('explicit')), track_count=count(a.get('numberOfTracks')), disc_count=count(a.get('numberOfVolumes')), catalog_quality=text(a.get('audioQuality')), audio_modes=modes(a.get('audioModes')), available=a.get('allowStreaming') if type(a.get('allowStreaming')) is bool else None)
+    if include_quality_tags:
+        result.update(_tag_evidence(a))
+    return result
+
+
+def track(t, source, *, include_quality_tags=False):
     value = t.get('duration')
     original_position = t.get('trackNumber')
     side_position = source == 'lidarr' and isinstance(original_position, str) and re.fullmatch(r'[A-Za-z]|[A-Za-z]+[0-9]+', original_position) is not None
@@ -67,6 +78,8 @@ def track(t, source):
         result.update(file_id=t.get('trackFileId'), has_file=t.get('hasFile') is True)
     else:
         result.update(catalog_quality=text(t.get('audioQuality')), audio_modes=modes(t.get('audioModes')), available=t.get('allowStreaming') if type(t.get('allowStreaming')) is bool else None)
+        if include_quality_tags:
+            result.update(_tag_evidence(t))
     return result
 
 def unique_tracks(tracks):

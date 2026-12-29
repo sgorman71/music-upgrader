@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import offline_discovery as v2
 from . import track_matching as v1
+from .offline_quality import observation
 
 
 def no_network(event, _args):
@@ -58,13 +59,29 @@ def complete_list(row):
             and all(item['id'] in ids for item in row['quality_evidence']))
 
 
+def with_detail(summary, detail):
+    """Attach detail for the same edition without losing search quality."""
+    if summary['id'] != detail['id']:
+        raise ValueError('Mismatched catalog edition')
+    merged = {**summary, **detail}
+    if 'quality_tags' in summary or 'quality_tags' in detail:
+        if 'quality_tags' in summary or summary.get('catalog_quality'):
+            merged['search_quality'] = observation(summary)
+        # Partial detail cannot inherit a quality claim from the search page.
+        for key in ('catalog_quality', 'quality_tags', 'audio_modes', 'available', 'stream_ready'):
+            merged[key] = detail.get(key)
+    return merged
+
+
 def archived_candidates(row, catalog):
     """Preserve retrieval order. A quality-only reference has no known search rank."""
-    merged = {}
+    summaries = {}
     for position, ref in enumerate(references(row), 1):
-        tid = ref['id']
-        if tid not in merged:
-            merged[tid] = dict(catalog.get(tid, {'evidence_source': 'summary'}),
-                               search_rank=position if position <= len(row['candidates']) else None)
-        merged[tid].update(ref)
-    yield from merged.values()
+        rank = position if position <= len(row['candidates']) else None
+        summaries.setdefault(ref['id'], dict(search_rank=rank)).update(ref)
+    for tid, summary in summaries.items():
+        detail = catalog.get(tid, {'evidence_source': 'summary'})
+        if tid in catalog and ('quality_tags' in summary or 'quality_tags' in detail):
+            yield with_detail(summary, detail)
+        else:
+            yield {**detail, **summary}

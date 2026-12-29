@@ -45,14 +45,14 @@ class PortalTests(unittest.TestCase):
         watches.refresh()
         page = self.client.get('/watchlist').text
         self.assertIn('Newly available', page)
-        self.assertIn('Matched · no upgrade', page)
+        self.assertIn('Matched · Hi-Res unverified', page)
         self.assertEqual(self.client.post(path + '/read', data=data).status_code, 303)
         self.assertNotIn('Newly available', self.client.get('/watchlist').text)
 
     def test_excluded_metadata_keeps_match_visible_without_claiming_absence(self):
         unrelated = dict(id=8, artist='XYZ', title=None)
         known = candidate(9, catalog_quality='LOSSLESS')
-        for items, label in [([unrelated, known], 'Matched · no upgrade'),
+        for items, label in [([unrelated, known], 'Matched · Hi-Res unverified'),
                              ([unrelated], 'Incomplete evidence'),
                              ([unrelated, candidate(9)], 'Incomplete evidence')]:
             with self.subTest(label=label):
@@ -72,13 +72,30 @@ class PortalTests(unittest.TestCase):
                        catalog_quality='LOSSLESS')
         sid = self.save([summary, known])
         page = self.client.get('/album/' + sid).text
-        self.assertIn('Matched · no upgrade', page)
+        self.assertIn('Matched · Hi-Res unverified', page)
         self.assertIn('Some other editions lack track lists', page)
         self.assertFalse(self.store.inspect(sid)['decision']['evidence_complete'])
         sid = self.save([dict(summary, catalog_quality='HI_RES_LOSSLESS'), known])
         page = self.client.get('/album/' + sid).text
         self.assertIn('Incomplete evidence', page)
         self.assertNotIn('rule them out as upgrades', page)
+
+    def test_tag_aware_result_and_legacy_warning_in_library_and_detail(self):
+        legacy = candidate(4, catalog_quality='LOSSLESS')
+        sid = self.save([legacy])
+        for path in ['/library', '/album/' + sid]:
+            page = self.client.get(path).text
+            self.assertIn('Matched · Hi-Res unverified', page)
+            self.assertNotIn('The catalog shows no quality improvement', page)
+        tags = dict(catalog_quality='LOSSLESS', quality_tags=['HIRES_LOSSLESS', 'LOSSLESS'],
+                    audio_modes=['STEREO'], available=True)
+        live = dict(legacy, **tags)
+        live['tracks'][0].update(tags)
+        sid = self.save([live], observed_at=4000)
+        for path in ['/', '/library', '/album/' + sid]:
+            page = self.client.get(path).text
+            self.assertIn('Hi-Res lossless', page)
+            self.assertIn('Potential hi-res upgrade', page)
 
     def test_unverified_self_title_does_not_claim_missing_songs(self):
         sid = self.save([candidate(6, title='Self-Titled', tracks=[])], title='Band')

@@ -10,11 +10,12 @@ from flask import Flask, abort, g, redirect, render_template, request, url_for
 from .offline_store import EvidenceStore, VERSION
 from .offline_watch import Watchlist, LATEST_SQL
 
-LABELS = dict(recommend='Potential upgrade', no_upgrade='Matched · no upgrade',
+LABELS = dict(recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
               review='Needs review', incomplete='Incomplete evidence',
               not_found='Not found', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
               unavailable='Library unavailable', error='Service error')
-REASONS = dict(quality_unknown='Catalog or file quality is uncertain.',
+REASONS = dict(hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
+               quality_unknown='Catalog or file quality is uncertain.',
                search_incomplete='The full search result list was not saved.',
                candidate_incomplete='Some editions lack complete evidence.',
                ceiling='Already at the 24-bit FLAC ceiling. Discovery paused.',

@@ -3,6 +3,7 @@ import math
 import re
 from collections import Counter
 
+from .offline_quality import catalog_tier
 from .policy import LOSSLESS, LOSSY
 from .track_matching import (ROMAN, TAG, album_key, aligned_rows, credit_score,
                              mbid, release_group, similarity, track_key, version_key, words)
@@ -242,14 +243,13 @@ def _rows(left, right):
         yield dict(library=a, tidal=b, variant=variant, inferred=inferred)
 
 
-def _quality(library, tidal):
+def _quality(library, tidal, label):
     status = eligibility(library)
     if status == 'ceiling':
         return 'none'
     if (status != 'eligible' or tidal.get('available') is False
             or any(t.get('available') is False for t in tidal.get('tracks') or [])):
         return 'unknown'
-    label = tidal.get('catalog_quality')
     if label in ('LOW', 'HIGH'):
         return 'none'
     if label not in ('LOSSLESS', 'HI_RES_LOSSLESS'):
@@ -310,7 +310,9 @@ def compare(library, tidal):
     compatibility = ('unknown' if not complete else 'incomplete' if matched < len(left)
                      else 'review' if variants or album_variant or any(r['inferred'] for r in rows)
                      else 'complete')
-    quality = _quality(library, tidal)
+    tier = catalog_tier(tidal)
+    quality = _quality(library, tidal, tier)
+    unverified = tier == 'LOSSLESS' and 'quality_tags' not in tidal and quality == 'none'
     decision = 'review'
     if identity == 'not_found':
         decision = 'not_found'
@@ -322,7 +324,8 @@ def compare(library, tidal):
     return dict(tidal_id=tidal.get('id'), score=candidate_score(library, tidal),
                 identity=identity, matched=matched, missing=len(left) - matched,
                 extra=len(right) - matched, rows=rows, variants=variants, album_variant=album_variant,
-                compatibility=compatibility, quality=quality, decision=decision, credit_review=credit_review)
+                compatibility=compatibility, quality=quality, decision=decision, credit_review=credit_review,
+                catalog_tier=tier, hires_unverified=unverified)
 
 
 def _non_upgrade_summary(library, candidate, result):
@@ -331,7 +334,7 @@ def _non_upgrade_summary(library, candidate, result):
     return (not candidate.get('tracks') and candidate.get('complete') is None
             and not candidate.get('sync_error') and words(candidate['artist']) and words(candidate['title'])
             and type(total) is int and total > 0 and candidate.get('available') is True
-            and candidate.get('catalog_quality') in ('LOW', 'HIGH', 'LOSSLESS', 'HI_RES_LOSSLESS')
+            and result['catalog_tier'] is not None
             and _references(library, candidate) != 'conflict'
             and (total < len(library['tracks']) or result['quality'] == 'none'))
 

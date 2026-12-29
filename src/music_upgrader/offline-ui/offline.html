@@ -12,15 +12,18 @@
 {% if name=='confirm' %}<label><input type="checkbox" name="submitted" value="yes" required> I submitted this request outside Upgrader.</label>{% endif %}
 <button>{{ text }}</button></form>
 {% endmacro %}
+{% macro outcome(status,reason) -%}
+{{ 'Matched · Hi-Res unverified' if reason=='hires_unverified' else labels[status] }}
+{%- endmacro %}
 {% macro match(best,link,status) %}
 {% if best %}
-<p><strong>{{ best.album.title }}</strong> · {{ best.album.catalog_quality or 'Catalog quality unknown' }}</p>
+<p><strong>{{ best.album.title }}</strong> · {{ 'Hi-Res lossless' if best.catalog_tier=='HI_RES_LOSSLESS' else best.catalog_tier or 'Catalog quality unverified' }}</p>
 {% if best.compatibility=='unknown' %}
 <p>Complete track list unavailable. Track coverage is unverified.</p>
 {% else %}
 <p>{{ best.matched }} of {{ best.matched + best.missing }} tracks paired · {{ best.extra }} extra
 {% if best.compatibility=='review' or best.variants or best.album_variant %} · Check recording versions{% endif %}
-{% if status=='recommend' %} · Potential {{ 'hi-res' if best.album.catalog_quality=='HI_RES_LOSSLESS' else 'lossless' }} upgrade{% endif %}</p>
+{% if status=='recommend' %} · Potential {{ 'hi-res' if best.catalog_tier=='HI_RES_LOSSLESS' else 'lossless' }} upgrade{% endif %}</p>
 {% endif %}
 {% if link %}<a href="{{ link[0] }}" rel="noreferrer noopener">{{ link[1] }} ↗</a>
 {% else %}<small>Tidarr links disabled offline</small>{% endif %}
@@ -38,13 +41,13 @@
 {% set lib=data.library %}{% set d=data.decision %}
 <a href="/library">← Library</a>
 <h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {{ quality(lib) }}</p>
-<article><strong>{{ labels[d.status] }}</strong>
+<article><strong>{{ outcome(d.status,d.reason) }}</strong>
 <p>{{ reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>
 {% if data.results|selectattr('reason','equalto','missing_metadata')|list %}
 <small>Some editions were excluded because their metadata was incomplete.</small>
 {% endif %}
 {% if d.status=='no_upgrade' and data.results|selectattr('compatibility','defined')|selectattr('compatibility','equalto','unknown')|list %}
-<small>Some other editions lack track lists. Their reported track counts or quality rule them out as upgrades.</small>
+<small>Some other editions lack track lists. Their saved metadata showed no further candidates.</small>
 {% endif %}
 <small>Saved evidence · {{ data.observed_at|utc }}</small>
 {% if best and d.status!='not_found' %}
@@ -92,8 +95,8 @@
 <article><div class="line"><div><a href="/album/{{ row.snapshot_id }}"><strong>{{ lib.title }}</strong></a>
 <small>{{ lib.artist }} · {{ row.territory }}{% if view!='watchlist' %} · {{ quality(lib) }}{% endif %}</small></div>
 {% if view=='watchlist' %}<div>{{ 'Newly available' if row.unread else row.status|capitalize }}
-<small>{{ labels[row.decision] }} · Due {{ row.next_check_at|utc }}</small></div>
-{% else %}<span>{{ labels[row.status] }}</span>{% endif %}</div>
+<small>{{ outcome(row.decision,row.reason) }} · Due {{ row.next_check_at|utc }}</small></div>
+{% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}</div>
 {% if row.best %}{{ match(row.best,row.link,row.status) }}{% endif %}</article>
 {% else %}<article>{% if view=='upgrades' %}<h2>No confirmed opportunities in this snapshot</h2>
 <p>Incomplete searches and uncertain matches stay in the library.</p><a href="/library?status=review">Review uncertain matches →</a>
