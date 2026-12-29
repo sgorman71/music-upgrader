@@ -7,10 +7,11 @@ from urllib.parse import quote, urlsplit
 
 from flask import Flask, abort, g, redirect, render_template, request, url_for
 
+from .offline_choices import choices, choose, initialize_choices, latest_id
 from .offline_store import EvidenceStore, VERSION
 from .offline_watch import Watchlist, LATEST_SQL
 
-LABELS = dict(recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
+LABELS = dict(saved='No action needed', recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
               review='Needs review', incomplete='Incomplete evidence',
               not_found='Not found', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
               unavailable='Library unavailable', error='Service error')
@@ -45,12 +46,14 @@ def validate_link(template, token):
         raise ValueError('Invalid Tidarr URL template')
 
 
-def _retained(db):
-    """A v1 keep decision applies only to its reconciled evidence snapshot."""
-    if not any(col[1] == 'disposition' for col in db.execute('PRAGMA table_info(v1_backlog)')):
-        return 'SELECT NULL AS snapshot_id WHERE 0'
-    return ("SELECT DISTINCT snapshot_id FROM v1_backlog WHERE disposition='retained' "
-            "AND decision='keep_current' AND snapshot_id IS NOT NULL")
+def watch_label(watch, state):
+    if state['upgrade']:
+        return 'Upgrade available'
+    if state['review']:
+        return 'Check edition in Review'
+    if watch['decision'] in ('recommend', 'review'):
+        return 'No action needed'
+    return watch['label']
 
 
 def create_portal(path, search=None, edition=None, *, configure=None):
@@ -60,6 +63,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         raise ValueError('Provide a detached v2 database copy')
     with EvidenceStore(path) as store:
         Watchlist(store).refresh()
+        initialize_choices(store)
     app = Flask(__name__, static_folder=None, template_folder="offline-ui")
     app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost']
     token = secrets.token_hex(32)
@@ -82,7 +86,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         g.store = EvidenceStore(path)
         g.watch = Watchlist(g.store)
         g.theme = request.cookies.get('theme', 'system')
-        g.alerts = g.watch.unread_count()
+        g.now = g.watch.clock()
 
     @app.teardown_request
     def close(error):
@@ -104,57 +108,116 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             return search.replace('{query}', quote(query, safe='')), 'Search Tidarr by artist and album'
         return None
 
+    def action_rows(view, offset):
+        # Apply user decisions before pagination, including accepted alternate editions.
+        counts = dict(upgrades=0, review=0)
+        rows = []
+        query = f"""SELECT l.id FROM ({LATEST_SQL}) l JOIN decisions d ON d.snapshot_id=l.id
+                    JOIN albums a ON a.digest=l.library WHERE d.version=? AND
+                    json_extract(d.outcome,'$.status') IN ('recommend','review','no_upgrade')
+                    ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,l.id"""
+        for sid, in g.store._db.execute(query, (VERSION,)):
+            data = g.store.inspect(sid)
+            state = choices(g.store, data)
+            for key, option in [('upgrades', 'upgrade'), ('review', 'review')]:
+                best = state[option]
+                if not best:
+                    continue
+                if view == key and offset <= counts[key] < offset + 31:
+                    rows.append(dict(data['decision'], library=data['library'], best=best,
+                                     revision=state['revision'], status='recommend' if key == 'upgrades' else 'review',
+                                     link=handoff(data['library'], best['tidal_id'])))
+                counts[key] += 1
+        return rows, counts
+
     @app.get('/')
-    @app.get('/<any(library,watchlist,settings):view>')
+    @app.get('/<any(library,watchlist,settings,review):view>')
     def home(view='upgrades'):
         page = request.args.get('page', 1, type=int)
         if not 1 <= page <= 1000000:
             abort(400)
         offset = (page - 1) * 30
         q = request.args.get('q', '').strip()[:250]
-        status = 'recommend' if view == 'upgrades' else request.args.get('status', '')
-        rows = []
+        status = request.args.get('status', '')
+        rows, counts = [], {}
         if view == 'watchlist':
-            rows = g.watch.page(offset=offset, limit=31)
-        elif view != 'settings':
+            loader = g.watch.missing_page if status == 'missing' else g.watch.page
+            rows = loader(offset=offset, limit=31)
+            for row in rows:
+                if row['decision'] in ('recommend', 'review', 'no_upgrade'):
+                    row['label'] = watch_label(row, choices(g.store, g.store.inspect(row['snapshot_id'])))
+        elif view in ('upgrades', 'review'):
+            rows, counts = action_rows(view, offset)
+        elif view == 'library':
             db = g.store._db
             db.create_function('fold', 1, lambda s: (s or '').casefold())
-            query = f"""WITH latest AS ({LATEST_SQL}), kept AS ({_retained(db)})
-                SELECT s.id,a.metadata,d.outcome,k.snapshot_id FROM latest l JOIN snapshots s ON s.id=l.id
+            query = f"""SELECT s.id,a.metadata,d.outcome FROM ({LATEST_SQL}) s
                 JOIN albums a ON a.digest=s.library JOIN decisions d ON d.snapshot_id=s.id
-                LEFT JOIN kept k ON k.snapshot_id=s.id
-                WHERE (?=0 OR k.snapshot_id IS NULL) AND d.version=? AND (?='' OR json_extract(d.outcome,'$.status')=?)
-                AND (?='' OR instr(fold(json_extract(a.metadata,'$.artist') || ' ' ||
+                WHERE d.version=? AND (?='' OR instr(fold(json_extract(a.metadata,'$.artist') || ' ' ||
                     json_extract(a.metadata,'$.title')),?))
-                ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id LIMIT 31 OFFSET ?"""
-            for sid, metadata, outcome, kept in db.execute(query, (view == 'upgrades', VERSION, status, status, q, q.casefold(), offset)):
-                row = dict(json.loads(outcome), library=json.loads(metadata), kept=bool(kept))
-                if row['status'] == 'recommend':
-                    row.update(best=best_result(g.store.inspect(sid)),
-                               link=handoff(row['library'], row['selected_id']))
-                rows.append(row)
-        sync = None
+                ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id"""
+            for sid, metadata, outcome in db.execute(query, (VERSION, q, q.casefold())):
+                row = json.loads(outcome)
+                if row['status'] in ('recommend', 'review', 'no_upgrade'):
+                    state = choices(g.store, g.store.inspect(sid))
+                    row['kept'] = state['kept']
+                    best = state['review'] if status == 'review' else state['upgrade'] or state['review']
+                    if best:
+                        row.update(best=best, status='recommend' if best == state['upgrade'] else 'review',
+                                   link=handoff(json.loads(metadata), best['tidal_id']))
+                    elif row['status'] in ('review','recommend'):
+                        row['status'] = 'saved'
+                if status and status != row['status']:
+                    continue
+                if offset:
+                    offset -= 1
+                    continue
+                rows.append(dict(row, library=json.loads(metadata)))
+                if len(rows) == 31:
+                    break
+        sync = coverage = None
         cfg = app.config.get('SYNC_CONFIG')
-        if cfg and cfg.enabled and view in ('settings', 'watchlist', 'upgrades'):
-            from .v2_sync import status as sync_status
-            sync = dict(sync_status(g.store), lidarr_limit=cfg.lidarr_limit,
-                        tidarr_limit=cfg.tidarr_limit)
+        if view != 'library':
+            from .v2_sync import progress, status as sync_status
+            coverage = progress(g.store, cfg)
+            if cfg and cfg.enabled:
+                sync = dict(sync_status(g.store, cfg), lidarr_limit=cfg.lidarr_limit,
+                            tidarr_limit=cfg.tidarr_limit)
         return render_template('offline.html', view=view, rows=rows[:30], more=len(rows)>30, sync=sync,
-                               q=q, status=status, page=page)
+                               coverage=coverage, watching=g.store._db.execute('SELECT count(*) FROM watches WHERE active=1').fetchone()[0], counts=counts, q=q, status=status, page=page)
 
     @app.get('/album/<sid>')
     def detail(sid):
         try:
+            current = latest_id(g.store, sid)
+            if current != sid:
+                return redirect(url_for('detail', sid=current, changed=1), 303)
             data = g.store.inspect(sid)
         except KeyError:
             abort(404)
         key = data['library']['id'], data['territory']
-        best = best_result(data)
-        db = g.store._db
-        kept = db.execute(f"SELECT 1 FROM ({_retained(db)}) WHERE snapshot_id=?", (sid,)).fetchone()
-        return render_template('offline.html', view='album', data=data, best=best, kept=bool(kept),
+        state = choices(g.store, data)
+        watch = g.watch.get(*key)
+        if watch:
+            watch['label'] = watch_label(watch, state)
+        review = state['review']
+        best = state['upgrade'] or review or best_result(data)
+        cfg = app.config.get('SYNC_CONFIG')
+        from .v2_sync import progress
+        return render_template('offline.html', view='album', data=data, best=best, kept=state['kept'],
+                               state=state, coverage=progress(g.store, cfg),
                                link=handoff(data['library'], best and best['tidal_id']),
-                               watch=g.watch.get(*key), history=g.watch.history(*key))
+                               watch=watch, history=g.watch.history(*key))
+
+    @app.post('/choice/<sid>/<action>')
+    def decision(sid, action):
+        if action not in ('accept','reject','skip','keep','undo'):
+            abort(400)
+        try:
+            choose(g.store, sid, action, request.form.get('target',''), request.form.get('revision',''))
+        except (ValueError, KeyError):
+            return redirect(url_for('detail', sid=sid, changed=1), 303)
+        return redirect(url_for('detail', sid=sid, saved=action), 303)
 
     if configure is not None:
         @app.post('/settings/discovery')
@@ -187,6 +250,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         if action == 'confirm' and request.form.get('submitted') != 'yes':
             abort(400)
         try:
+            if action != 'read' and latest_id(g.store, sid) != sid:
+                return redirect(url_for('detail', sid=sid, changed=1), 303)
             data = g.store.inspect(sid)
             actions[action](data['library']['id'], data['territory'])
         except KeyError:

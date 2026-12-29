@@ -2,6 +2,16 @@
 
 The v2 image runs one authenticated portal and an optional read-only scheduler. It owns a separate SQLite file. Lidarr owns library management, Tidarr provides the catalog and handles downloads, and Music Audit handles file verification and repairs. The v1 CLI, planning, acquisition and import APIs are absent from this image.
 
+## Daily use
+
+Upgrades compares your files with catalog quality. Open the edition in Tidarr to download it, or keep your current copy to hide that offer. A click never confirms an import. After Lidarr reports a library change, discovery reevaluates file quality. Verified 24-bit FLAC albums skip catalog work.
+
+Review shows recording ambiguities with a possible quality gain. Accept confirms identity only. Reject removes that candidate. Skip defers for seven days. Open an album in Library to undo a decision. Changed evidence can invalidate previous choices.
+
+Watchlist tracks explicit watches and external requests. Missing from Tidal lists complete negative searches. The external form opens separately. Confirm submission only after sending it yourself. A lossy match without a quality improvement stays quiet and scheduled. Stop watching ends special monitoring and preserves request history. Ordinary discovery continues.
+
+The homepage separates pending, incomplete and unknown evidence from checked albums and the quality ceiling. Settings shows provider usage and delays. The default limits are cumulative across restarts. Pause and resume never replenish them. Only enable the optional `--rolling-24h` flag with separately approved recurring allowances. Each provider uses its own rolling request window. Existing charges carry over conservatively. Cached evidence can keep the interface useful while work is paused. Use the portal controls instead of an external writer against live SQLite.
+
 ## Build and start
 
 Use the existing locked Python environment for tests. From a clean repository revision run the commands below. The ordinary Dockerfile still targets the legacy coordinator.

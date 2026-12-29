@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from music_upgrader.adapters import LidarrClient, TidarrCatalogClient
 from music_upgrader.offline_store import EvidenceStore
 from music_upgrader.offline_watch import set_discovery_settings, set_watch_settings
-from music_upgrader.v2_sync import DAY, HOUR, Scheduler, SyncConfig, set_paused, status
+from music_upgrader.v2_sync import DAY, HOUR, Scheduler, SyncConfig, progress, set_paused, status
 
 
 def fixtures(bits=16):
@@ -328,3 +328,176 @@ class SyncTests(unittest.TestCase):
         self.now += 90 * 60000
         self.assertEqual(self.scheduler.tick(), 'cooldown')
         self.assertEqual(status(self.store)['until_ms'], self.now + 180 * 60000)
+
+
+    def report(self):
+        return progress(self.store, self.config, now=self.now)
+
+    def test_inventory_progress_includes_unsampled_albums_and_unknowns_once(self):
+        self.assertEqual(self.report()['state'], 'Paused')
+        self.provider['/api/v1/album'].extend([dict(id=2, statistics=None), dict(id=3)])
+        set_paused(self.store, False)
+        self.scheduler.tick()
+        initial = self.report()
+        self.assertEqual((initial['total'], initial['pending'], initial['unknown']), (3, 1, 2))
+        self.assertEqual(initial['last_inventory'], self.now)
+        self.scheduler.tick()
+        self.assertEqual(self.report()['checked'], 1)
+        self.assertEqual(self.report()['unfinished'], 2)
+        self.now += 6 * HOUR
+        self.provider = fixtures(24)
+        self.scheduler.tick()
+        update = self.report()
+        self.assertEqual((update['total'], update['pending'], update['checked']), (1, 1, 0))
+        self.scheduler.tick()
+        self.assertEqual(self.report()['ceiling'], 1)
+        self.assertEqual(self.report()['unfinished'], 0)
+        self.now += 6 * HOUR
+        self.provider['/api/v1/album'] = []
+        self.scheduler.tick()
+        self.assertEqual(self.report()['total'], 0)
+
+    def test_failed_inventory_is_last_known_and_auth_failure_survives_restart(self):
+        self.start()
+        self.now += 6 * HOUR
+        self.provider['/api/v1/album'] = HTTPError('https://library.invalid', 401, 'Denied', {}, BytesIO())
+        self.assertEqual(self.scheduler.tick(), 'authentication')
+        self.restart()
+        self.scheduler.tick()
+        self.assertEqual(self.report()['state'], 'Authentication failed')
+        self.assertEqual(self.report()['total'], 1)
+        self.assertFalse(self.report()['inventory_current'])
+        self.assertIsNone(self.report()['next_run'])
+
+    def test_saved_steps_survive_expired_cache_and_budget_pause(self):
+        self.config = replace(self.config, tidarr_limit=2)
+        self.restart()
+        self.assertEqual(self.start(), 'budget')
+        self.assertEqual(self.report()['state'], 'Budget exhausted')
+        self.assertIsNone(self.report()['next_run'])
+        set_paused(self.store, True)
+        set_paused(self.store, False)
+        self.assertEqual(status(self.store)['tidarr_used'], 2)
+        self.now += DAY
+        self.config = replace(self.config, tidarr_limit=3)
+        self.restart()
+        self.scheduler.tick()  # new inventory, unchanged fingerprint
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+        self.assertEqual(status(self.store)['tidarr_used'], 3)
+        self.assertEqual(status(self.store)['lidarr_used'], 5)
+        self.assertEqual(self.store._db.execute('SELECT count(*) FROM sync_steps').fetchone()[0], 0)
+
+    def test_changed_library_drops_interrupted_steps(self):
+        self.config = replace(self.config, tidarr_limit=2)
+        self.restart()
+        self.assertEqual(self.start(), 'budget')
+        self.now += DAY
+        self.provider = fixtures(24)
+        self.config = replace(self.config, tidarr_limit=3)
+        self.restart()
+        self.scheduler.tick()
+        self.scheduler.tick()
+        self.assertEqual(self.report()['ceiling'], 1)
+        self.assertEqual(self.store._db.execute('SELECT count(*) FROM sync_steps').fetchone()[0], 0)
+        self.assertEqual(status(self.store)['tidarr_used'], 2)
+
+    def test_retry_parks_bad_step_and_preserves_partial_state(self):
+        self.provider['/proxy/tidal/v1/albums/9/tracks']['items'][0]['album']['id'] = 100
+        self.start()
+        for _ in range(2):
+            self.now += HOUR
+            self.scheduler.tick()
+        row = self.store._db.execute('SELECT failures,retry,reason FROM sync_jobs').fetchone()
+        self.assertEqual(row[:2], (3, self.now + DAY))
+        self.assertIn('24 hours', row[2])
+        self.assertEqual(self.report()['incomplete'], 1)
+        self.assertEqual(self.report()['held'], 1)
+        self.assertEqual(self.scheduler.tick(), 'idle')
+
+    def test_turns_and_age_survive_restart(self):
+        for aid in (1, 2, 3, 4):
+            self.seed(aid)
+        self.scheduler.watch.watch(3, 'US')
+        self.provider['/api/v1/album'] = [dict(self.provider['/api/v1/album/1'], id=i) for i in range(1, 5)]
+        set_paused(self.store, False)
+        self.scheduler.tick()
+        db = self.store._db
+        db.execute('UPDATE watches SET next_check_at=1')
+        db.execute('UPDATE sync_queue SET due=album_id')
+        db.execute('UPDATE sync_jobs SET lossy=1 WHERE album_id=2')
+        db.execute("UPDATE sync_jobs SET snapshot='previous' WHERE album_id=4")
+        self.assertEqual([self.scheduler._next()[0] for _ in range(2)], [2, 2])
+        self.restart()
+        self.assertEqual([self.scheduler._next()[0] for _ in range(4)], [3, 4, 2, 1])
+
+    def test_legacy_incomplete_starts_without_waiting_a_month(self):
+        db = self.store._db
+        stale = dict(id=1, artist='Band', title='Record', tracks=[dict(title='Song', file_id=5)],
+                     files=[dict(id=5, codec='AAC')])
+        self.store.ingest(stale, [], territory='US', search_complete=False)
+        db.execute("INSERT INTO sync_queue VALUES (1,'US','prior',?)", (self.now + 20 * DAY,))
+        db.execute('DELETE FROM sync_cycle')
+        db.execute('UPDATE sync_state SET inventory_due=?', (self.now + 6 * HOUR,))
+        self.restart()
+        self.assertEqual(self.scheduler._next()[0], 1)
+        self.assertEqual(db.execute('SELECT lossy FROM sync_jobs').fetchone()[0], 1)
+        db.execute('UPDATE sync_queue SET due=?', (self.now + DAY,))
+        self.restart()
+        self.assertIsNone(self.scheduler._next())
+
+    def test_window_migrates_while_paused_and_no_restart_bypass(self):
+        db = self.store._db
+        db.execute('UPDATE sync_state SET lidarr_used=32,tidarr_used=60,inventory_due=?', (self.now + 6 * HOUR,))
+        db.execute("INSERT INTO sync_queue VALUES (1,'US','pending',0)")
+        db.execute('DELETE FROM sync_cycle')
+        self.config = replace(self.config, rolling_24h=True, lidarr_limit=240, tidarr_limit=500)
+        self.restart()
+        initial = self.report()
+        self.assertEqual((initial['state'], initial['pending'], initial['last_inventory']), ('Paused', 1, self.now))
+        self.assertEqual(self.scheduler.tick(), 'paused')
+        self.assertEqual(self.calls, [])
+        carried = db.execute('SELECT provider,at,attempts FROM sync_charges ORDER BY provider').fetchall()
+        self.assertEqual(carried, [('lidarr', self.now, 32), ('tidarr', self.now, 60)])
+        self.now += DAY - 1
+        self.restart()
+        self.assertEqual(db.execute('SELECT provider,at,attempts FROM sync_charges ORDER BY provider').fetchall(), carried)
+        self.assertEqual(status(self.store, self.config, now=self.now)['tidarr_used'], 60)
+        self.now += 1
+        self.assertEqual(status(self.store, self.config, now=self.now)['tidarr_used'], 0)
+        self.assertEqual(status(self.store)['tidarr_used'], 60)
+        self.assertEqual(self.calls, [])
+
+    def test_rolling_budget_resumes_one_edition_across_windows(self):
+        self.config = replace(self.config, tidarr_limit=2, rolling_24h=True)
+        self.restart()
+        self.assertEqual(self.start(), 'budget')
+        first = self.times[-2]
+        self.assertEqual(self.report()['next_run'], first + DAY)
+        self.now = first + DAY - 1
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'budget')
+        self.assertEqual(len(self.calls), 6)
+        self.now += 1
+        self.assertEqual(self.scheduler.tick(), 'running')  # inventory
+        self.assertEqual(self.scheduler.tick(), 'running')  # continued edition
+        self.assertEqual(self.latest()['decision']['selected_id'], 9)
+        self.assertEqual(status(self.store)['tidarr_used'], 3)
+        self.assertEqual(self.calls.count('/proxy/tidal/v2/search'), 1)
+        self.assertLessEqual(status(self.store, self.config, now=self.now)['tidarr_used'], 2)
+        self.config = replace(self.config, rolling_24h=False)
+        self.restart()
+        self.assertEqual(self.report()['state'], 'Budget exhausted')
+        self.assertIsNone(self.report()['next_run'])
+
+    def test_rolling_auth_is_charged_and_pause_keeps_balance(self):
+        self.config = replace(self.config, rolling_24h=True)
+        self.restart()
+        self.provider['/api/v1/album'] = HTTPError('https://library.invalid', 403, 'Denied', {}, BytesIO())
+        set_paused(self.store, False)
+        self.assertEqual(self.scheduler.tick(), 'authentication')
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'paused')
+        self.assertEqual(self.report()['state'], 'Authentication failed')
+        self.assertEqual(status(self.store, self.config, now=self.now)['lidarr_used'], 1)
+        self.assertEqual(len(self.calls), 1)

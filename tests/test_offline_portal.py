@@ -44,7 +44,7 @@ class PortalTests(unittest.TestCase):
         self.save([candidate(4, catalog_quality='LOSSLESS')], observed_at=3000)
         watches.refresh()
         page = self.client.get('/watchlist').text
-        self.assertIn('Newly available', page)
+        self.assertNotIn('Newly available', page)
         self.assertIn('Matched · Hi-Res unverified', page)
         self.assertEqual(self.client.post(path + '/read', data=data).status_code, 303)
         self.assertNotIn('Newly available', self.client.get('/watchlist').text)

@@ -49,12 +49,35 @@ JOIN decisions d ON d.snapshot_id=w.snapshot_id AND d.version=w.version
 """
 _UNREAD = "(w.active=1 AND w.status='available' AND w.notified_at IS NOT NULL AND w.acknowledged_at IS NULL)"
 _PAUSED = {'unknown', 'ceiling', 'unavailable'}
+_LABELS = {
+    'waiting': 'Waiting for a catalog match',
+    'waiting_for_quality': 'Found on Tidal · Waiting for better quality',
+    'available': 'Upgrade available',
+    'review': 'Possible match',
+    'incomplete': 'Check incomplete',
+    'paused': 'Monitoring paused',
+    'error': 'Check failed · Retry pending',
+}
+
+# Automatic discovery stays independent of explicit watches and external requests.
+# A stopped watch must never reappear just because a new search is negative.
+_MISSING = f"""
+    SELECT s.album_id,s.territory,s.id AS snapshot_id,
+           json_extract(a.metadata,'$.artist') AS artist, json_extract(a.metadata,'$.title') AS title,
+           json_extract(s.search,'$.observed_at') AS checked_at
+    FROM ({LATEST_SQL}) s JOIN albums a ON a.digest=s.library
+    JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
+    WHERE json_extract(d.outcome,'$.status')='not_found'
+      AND json_extract(d.outcome,'$.search_complete')=1
+      AND json_extract(d.outcome,'$.evidence_complete')=1
+      AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.album_id=s.album_id AND w.territory=s.territory)
+"""
 
 
 def _status(decision):
     if decision in _PAUSED:
         return 'paused'
-    return {'recommend': 'available', 'no_upgrade': 'available', 'not_found': 'waiting',
+    return {'recommend': 'available', 'no_upgrade': 'waiting_for_quality', 'not_found': 'waiting',
             'incomplete': 'incomplete', 'review': 'review'}[decision]
 
 
@@ -110,10 +133,23 @@ class Watchlist:
         for row in cursor:
             entry = dict(zip(keys, row))
             entry['active'] = bool(entry['active'])
+            entry['automatic'] = False
+            entry['label'] = _LABELS.get(entry['status'], entry['status'].capitalize())
             entry['unread'] = (entry['active'] and entry['status'] == 'available'
                                and entry['notified_at'] is not None and entry['acknowledged_at'] is None)
             if entry['status'] == 'error':
                 entry['reason'] = 'check_failed'
+            if entry['status'] in ('error', 'incomplete'):
+                # Keep the last confirmed finding visible while the latest attempt retries.
+                last = self.db.execute("""
+                    SELECT json_extract(d.outcome,'$.status') FROM watch_events e
+                    JOIN decisions d ON d.snapshot_id=e.snapshot_id AND d.version=?
+                    WHERE e.album_id=? AND e.territory=?
+                      AND json_extract(d.outcome,'$.status') IN ('not_found','no_upgrade','recommend')
+                    ORDER BY e.id DESC LIMIT 1
+                """, (VERSION, entry['album_id'], entry['territory'])).fetchone()
+                if last:
+                    entry['label'] += ' · Previously: ' + _LABELS[_status(last[0])]
             yield entry
 
     def get(self, album_id, territory):
@@ -131,6 +167,41 @@ class Watchlist:
             raise ValueError('Invalid watchlist page')
         return list(self._entries(f'WHERE w.active=1 ORDER BY {_UNREAD} DESC,w.watched_at DESC,'
                                   'w.album_id,w.territory LIMIT ? OFFSET ?', (limit, offset)))
+
+    def missing_page(self, offset=0, limit=31):
+        """Show complete negative searches without creating fake watch records."""
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('Invalid missing page')
+        queue = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_queue'").fetchone()
+        if queue:
+            query = f'SELECT m.*,q.due FROM ({_MISSING}) m LEFT JOIN sync_queue q USING(album_id,territory)'
+        else:
+            query = f'SELECT m.*,NULL AS due FROM ({_MISSING}) m'
+        rows = self.db.execute(query + ' ORDER BY m.artist COLLATE NOCASE,m.title,m.album_id,m.territory '
+                               'LIMIT ? OFFSET ?', (VERSION, limit, offset))
+        keys = [col[0] for col in rows.description]
+        return [dict(zip(keys, row), active=False, automatic=True, requested_at=None, unread=False,
+                     status='waiting', label='Missing from Tidal', decision='not_found',
+                     next_check_at=row[-1]) for row in rows]
+
+    def schedule_missing(self, album_id=None, territory=None):
+        """Advance ordinary rechecks using complete negative evidence only."""
+        if not self.enabled:
+            return
+        query = _MISSING
+        args = (VERSION,)
+        if territory is not None:
+            query += ' AND s.territory=?'
+            args += (territory,)
+        if album_id is not None:
+            query += ' AND s.album_id=?'
+            args += (album_id,)
+        self.db.execute(f"""
+            UPDATE sync_queue AS q SET due=m.checked_at+?
+            FROM ({query}) AS m
+            WHERE q.album_id=m.album_id AND q.territory=m.territory
+              AND m.checked_at IS NOT NULL AND q.due>m.checked_at+?
+        """, (self.interval, *args, self.interval))
 
     def notifications(self):
         return list(self._entries(f'WHERE {_UNREAD} ORDER BY w.notified_at DESC'))
@@ -213,27 +284,41 @@ class Watchlist:
             return self.get(*key)
 
     def refresh(self):
-        """Apply newer saved decisions only. Reopening the portal never moves a deadline."""
+        """Apply newer evidence and repair the previous availability-only watch policy."""
         changed = 0
         with self.store.atomic():
             for entry in self.entries():
                 key = entry['album_id'], entry['territory']
                 sid, status, checked = self._latest(key)
-                if sid == entry['snapshot_id'] and VERSION == entry['version']:
+                same = sid == entry['snapshot_id']
+                # Existing "available" records include low-quality matches with no deadline.
+                # Repair these even when the decision and evidence have not changed.
+                repair = status == 'waiting_for_quality' and entry['status'] == 'available'
+                if same and VERSION == entry['version'] and not repair:
                     continue
                 now = self.clock()
-                # Inconclusive results cannot reset the notification for a known appearance.
+                deadline = self._deadline(status, now)
+                if same:
+                    if deadline is not None:
+                        deadline = entry['next_check_at'] or self._deadline(
+                            status, entry['checked_at'] or checked or entry['watched_at'])
+                    checked = entry['checked_at'] or checked
+                # An incomplete search cannot establish either presence or absence.
                 notified, ack = entry['notified_at'], entry['acknowledged_at']
-                if status == 'waiting':
+                if status in ('waiting', 'waiting_for_quality'):
                     notified = ack = None
                 event = 'refreshed'
+                if status == 'waiting_for_quality' and entry['status'] != status:
+                    event = 'waiting_for_quality'
                 if status == 'available' and entry['status'] != 'available' and notified is None:
                     notified, event = now, 'available'
                 self.db.execute("""
                     UPDATE watches SET snapshot_id=?,version=?,status=?,checked_at=?,next_check_at=?,
                         notified_at=?,acknowledged_at=? WHERE album_id=? AND territory=?""",
-                    (sid, VERSION, status, checked, self._deadline(status, now), notified, ack, *key))
-                self._event(key, event, now)
+                    (sid, VERSION, status, checked, deadline, notified, ack, *key))
+                # Reclassification of a saved observation is not a new catalog discovery.
+                if not same:
+                    self._event(key, event, now)
                 changed += 1
         return changed
 

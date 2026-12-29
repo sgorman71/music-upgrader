@@ -1,0 +1,213 @@
+"""Resolve current offers and owner choices without rewriting saved matcher evidence."""
+import hashlib
+import json
+import time
+
+from .offline_discovery import _title_score
+from .offline_quality import catalog_tier
+from .offline_watch import LATEST_SQL
+from .policy import LOSSY
+from .track_matching import words
+
+WEEK = 7 * 86400 * 1000
+
+
+def initialize_choices(store):
+    with store.atomic():
+        store._db.execute("""CREATE TABLE IF NOT EXISTS owner_choices(
+            id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL, territory TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL REFERENCES snapshots(id), tidal_id INTEGER,
+            action TEXT NOT NULL CHECK(action IN ('accept','reject','keep','skip','undo')),
+            scope TEXT NOT NULL, created_at INTEGER NOT NULL, undo_target TEXT)""")
+        store._db.execute("""CREATE INDEX IF NOT EXISTS choices_by_album
+                             ON owner_choices(album_id,territory)""")
+
+
+def latest_id(store, sid):
+    item = store._db.execute(f"""SELECT l.id FROM snapshots s JOIN ({LATEST_SQL}) l
+                               ON s.album_id=l.album_id AND s.territory=l.territory
+                               WHERE s.id=?""", (sid,)).fetchone()
+    if not item:
+        raise KeyError('Unknown album')
+    return item[0]
+
+
+def _digest(item):
+    return hashlib.sha256(json.dumps(item, separators=(',', ':')).encode()).hexdigest()
+
+
+def _recording(album):
+    def identity(item):
+        return (words(item.get('artist')), words(item.get('title')), words(item.get('version')),
+                item.get('explicit'), item.get('isrc'))
+    return (identity(album), album.get('musicbrainz_release_group_id'), album.get('musicbrainz_release_id'),
+            [identity(t) for t in album.get('tracks') or []])
+
+
+def _scopes(library, row):
+    # A change in quality must reopen a dismissed offer, not erase a recording decision.
+    recording = _digest((_recording(library), _recording(row['album']), row['alignment']))
+    baseline = [(words(f.get('codec')), f.get('bits'), f.get('sample_rate_hz'), f.get('channels'))
+                for f in library['files']]
+    offer = _digest((recording, baseline, row['catalog_tier']))
+    return dict(accept=recording, reject=recording, keep=offer, skip=offer)
+
+
+def _gain(library, candidate, row):
+    if row['quality'] == 'potential':
+        return True
+    if row['quality'] != 'unknown' or candidate.get('available') is False:
+        return False
+    # A mixed lossy/CD baseline needs explicit evidence for every replacement.
+    # A generic Hi-Res label cannot establish parity with existing 24-bit files.
+    files = {f['id']: f for f in library['files']}
+    improved = False
+    for i, j, _ in row['alignment']:
+        if i is None:
+            continue
+        source = files[library['tracks'][i]['file_id']]
+        track = candidate['tracks'][j]
+        tier = catalog_tier(track)
+        if track.get('available') is False or tier not in ('LOSSLESS', 'HI_RES_LOSSLESS'):
+            return False
+        if source['codec'].lower() in LOSSY:
+            improved = True
+        elif (source['bits'] > 16 or source['sample_rate_hz'] > 44100
+              or (source.get('channels') or 2) > 2):
+            return False
+        elif tier == 'HI_RES_LOSSLESS':
+            improved = True
+    return improved
+
+
+def _candidates(data):
+    if data['decision']['status'] not in ('recommend', 'review', 'no_upgrade'):
+        return
+    library = data['library']
+    for row in data['results']:
+        if (not row.get('rank') or not row['tidal_id']
+                or row['identity'] not in ('matched', 'uncertain')
+                or row['compatibility'] not in ('complete', 'review')
+                or row['catalog_tier'] not in ('LOSSLESS', 'HI_RES_LOSSLESS')):
+            continue
+        pairs = [(i, j) for i, j, _ in row['alignment'] if i is not None]
+        if (len(pairs) != len(library['tracks']) or any(j is None for i, j in pairs)
+                or len({j for i, j in pairs}) != len(pairs)):
+            continue
+        album = data['candidates'][row['position'] - 1]
+        if (album.get('sync_error') or album.get('stream_ready') is False
+                or any(t.get('available') is False or t.get('stream_ready') is False for t in album['tracks'])
+                or not _gain(library, album, row)):
+            continue
+        offer = dict(row, album=album, quality='potential')
+        if row['reason'] == 'quality_unknown':
+            # This mixed baseline has now passed the per-track quality gate.
+            # Reapply the same title threshold as offline_discovery.compare.
+            if _title_score(library, album) >= .7:
+                offer.update(decision='recommend', reason='quality_potential')
+            else:
+                offer.update(reason='title_review')
+        yield offer
+
+
+def _legacy(db, sid):
+    if not any(col[1] == 'disposition' for col in db.execute('PRAGMA table_info(v1_backlog)')):
+        return False
+    return bool(db.execute("""SELECT 1 FROM v1_backlog WHERE snapshot_id=?
+                              AND disposition='retained' AND decision='keep_current'""", (sid,)).fetchone())
+
+
+def choices(store, data, *, now=None):
+    """One confirmed improvement and optionally a higher-tier review for this album."""
+    now = int(time.time() * 1000) if now is None else now
+    sid = data['decision']['snapshot_id']
+    library = data['library']
+    candidates = list(_candidates(data))
+    scopes = {r['tidal_id']: _scopes(library, r) for r in candidates}
+    events = store._db.execute("""SELECT id,action,tidal_id,scope,created_at,undo_target,snapshot_id
+                                  FROM owner_choices WHERE album_id=? AND territory=? ORDER BY id DESC""",
+                               (library['id'], data['territory'])).fetchall()
+    undone = {target for _, _, _, _, _, target, _ in events if target}
+    history = []
+    active = set()
+    for key, action, tid, scope, created, _, origin in events:
+        applies = (action != 'undo' and str(key) not in undone
+                   and scopes.get(tid, {}).get(action) == scope
+                   and (action != 'skip' or created + WEEK > now))
+        if applies:
+            active.add((tid, action))
+        history.append(dict(id=key, action=action, tidal_id=tid, active=applies, created_at=created,
+                            snapshot_id=origin))
+    kept = False
+    if _legacy(store._db, sid):
+        kept = 'legacy:' + sid not in undone
+        history.append(dict(id='legacy', action='keep', tidal_id=None, active=kept,
+                            created_at=None, snapshot_id=sid))
+    suppressed = False
+    if store._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_suppressions'").fetchone():
+        until = store._db.execute("""SELECT until_ms FROM catalog_suppressions
+                                      WHERE album_id=? AND territory=? AND snapshot_id=?""",
+                                  (library['id'], data['territory'], sid)).fetchone()
+        if until and until[0] > now:
+            suppressed = True
+            history.append(dict(id='snooze', action='skip', tidal_id=None, active=True,
+                                created_at=None, snapshot_id=sid, until_ms=until[0]))
+    upgrades, reviews = [], []
+    for row in candidates:
+        tid = row['tidal_id']
+        if kept or suppressed or any((tid, a) in active for a in ('keep', 'skip', 'reject')):
+            continue
+        row['accepted'] = (tid, 'accept') in active
+        if row['decision'] == 'recommend' or row['accepted']:
+            upgrades.append(row)
+        else:
+            reviews.append(row)
+
+    def priority(row):
+        return (row['catalog_tier'] != 'HI_RES_LOSSLESS', not row['accepted'], row['rank'])
+
+    upgrade = min(upgrades, key=priority, default=None)
+    review = min(reviews, key=priority, default=None)
+    if upgrade and review and priority(upgrade)[0] <= priority(review)[0]:
+        review = None
+    revision = _digest((sid, data['decision']['version'], events[0][0] if events else None,
+                        sorted(active), kept, suppressed))
+    return dict(upgrade=upgrade, review=review, history=history, revision=revision, kept=kept,
+                alternatives=sorted(upgrades + reviews, key=priority))
+
+
+def choose(store, sid, action, target, revision, *, now=None):
+    """Serialize revalidation and append. A stale page cannot override a newer choice."""
+    now = int(time.time() * 1000) if now is None else now
+    db = store._db
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if latest_id(store, sid) != sid:
+            raise ValueError('Album changed')
+        data = store.inspect(sid)
+        state = choices(store, data, now=now)
+        if state['revision'] != revision:
+            raise ValueError('Decisions changed')
+        undo = None
+        if action == 'undo':
+            item = next((h for h in state['history'] if h['active'] and str(h['id']) == str(target)), None)
+            if not item:
+                raise ValueError('Inactive decision')
+            tid, scope = item['tidal_id'], ''
+            undo = 'legacy:' + sid if target == 'legacy' else str(target)
+            if target == 'snooze':
+                # Keep the imported evidence intact. Only release the live scheduling hold.
+                db.execute("""DELETE FROM catalog_suppressions WHERE album_id=? AND territory=?
+                              AND snapshot_id=? AND until_ms=?""",
+                           (data['library']['id'], data['territory'], sid, item['until_ms']))
+        else:
+            row = state['upgrade'] if action == 'keep' else state['review']
+            if (action not in ('keep', 'accept', 'reject', 'skip') or not row
+                    or str(row['tidal_id']) != str(target)):
+                raise ValueError('Offer changed')
+            tid = row['tidal_id']
+            scope = _scopes(data['library'], row)[action]
+        db.execute("""INSERT INTO owner_choices(album_id,territory,snapshot_id,tidal_id,
+                                               action,scope,created_at,undo_target)
+                      VALUES (?,?,?,?,?,?,?,?)""",
+                   (data['library']['id'], data['territory'], sid, tid, action, scope, now, undo))

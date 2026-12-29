@@ -135,6 +135,7 @@ def arguments(argv=None):
     parser.add_argument('--session-secret-file', type=Path, default=Path('/run/secrets/session-secret'))
     parser.add_argument('--tidarr-search')
     parser.add_argument('--tidarr-edition')
+    parser.add_argument('--rolling-24h', action='store_true')
     parser.add_argument('--enable-sync', action='store_true')
     parser.add_argument('--territory', default='US')
     for service in ('lidarr', 'tidarr'):
@@ -160,7 +161,7 @@ def main():
                                 lidarr_key=read_secret(args.lidarr_api_key_file),
                                 tidarr_key=read_secret(args.tidarr_api_key_file) if args.tidarr_api_key_file else '',
                                 territory=args.territory, lidarr_limit=args.lidarr_limit,
-                                tidarr_limit=args.tidarr_limit, enabled=True)
+                                tidarr_limit=args.tidarr_limit, rolling_24h=args.rolling_24h, enabled=True)
         app = create_app(args.database, password_hash=read_secret(args.admin_password_hash_file),
                          session_secret=read_secret(args.session_secret_file), trusted_hosts=args.trusted_host,
                          secure_cookie=args.secure_cookie, search=args.tidarr_search,

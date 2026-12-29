@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from music_upgrader.offline_store import EvidenceStore
-from music_upgrader.offline_watch import LATEST_SQL, Watchlist
+from music_upgrader.offline_watch import LATEST_SQL, Watchlist, set_watch_settings
 
 
 def album(bits=16):
@@ -55,22 +55,26 @@ class WatchTests(unittest.TestCase):
             self.assertEqual([r['event'] for r in restored.history(*self.key)],
                              ['watched', 'unwatched', 'requested', 'refreshed', 'watched'])
 
-    def test_notification_independent_of_upgrade_and_once_per_transition(self):
+    def test_waits_quietly_until_quality_improves(self):
         self.save()
         self.watch.confirm(*self.key)
         self.now += 1
         self.save(edition())
         self.assertEqual(self.watch.refresh(), 1)
         self.assertEqual(self.watch.refresh(), 0)
-        alert, = self.watch.notifications()
-        self.assertEqual(alert['decision'], 'no_upgrade')
-        self.assertEqual(alert['status'], 'available')
-        self.assertIsNone(alert['next_check_at'])
-        self.watch.acknowledge(*self.key)
-        self.watch.acknowledge(*self.key)
+        row = self.watch.get(*self.key)
+        self.assertEqual(row['decision'], 'no_upgrade')
+        self.assertEqual(row['status'], 'waiting_for_quality')
+        self.assertEqual(row['next_check_at'], self.now + 400)
+        self.assertEqual(self.watch.notifications(), [])
         self.now += 1
         self.save(edition('HI_RES_LOSSLESS'))
         self.watch.refresh()
+        alert, = self.watch.notifications()
+        self.assertEqual(alert['decision'], 'recommend')
+        self.assertIsNone(alert['next_check_at'])
+        self.watch.acknowledge(*self.key)
+        self.watch.acknowledge(*self.key)
         self.assertEqual(self.watch.notifications(), [])
         self.now += 1
         self.save(complete=False)
@@ -85,8 +89,67 @@ class WatchTests(unittest.TestCase):
         self.now += 1
         self.save(edition())
         self.watch.refresh()
-        self.assertEqual(len(self.watch.notifications()), 1)
-        self.assertEqual(sum(h['event'] == 'available' for h in self.watch.history(*self.key)), 2)
+        self.assertEqual(self.watch.notifications(), [])
+        self.assertEqual(sum(h['event'] == 'available' for h in self.watch.history(*self.key)), 1)
+
+    def test_pale_horse_existing_low_quality_alert_repaired_without_new_search(self):
+        local = dict(album(), artist='On a Pale Horse', title='On a Pale Horse',
+                     tracks=[dict(title=f'Track {i}', number=i, disc=1, file_id=i) for i in range(1, 12)],
+                     files=[dict(id=i, codec='AAC') for i in range(1, 12)])
+        found = dict(edition('HIGH'), artist=local['artist'], title='Self-Titled', tracks=local['tracks'])
+        self.store.ingest(local, [], territory='US', search_complete=True, observed_at=self.now)
+        requested_at = self.watch.confirm(*self.key)['requested_at']
+        self.now += 100
+        self.store.ingest(local, [found], territory='US', search_complete=True, observed_at=self.now)
+        self.watch.refresh()
+        self.assertEqual(self.watch.get(*self.key)['decision'], 'no_upgrade')
+        history = self.watch.history(*self.key)
+        self.watch.db.execute("UPDATE watches SET status='available',next_check_at=NULL,notified_at=1100")
+        set_watch_settings(self.store, enabled=True, hours=24)
+        self.now += 500
+        for count in (1, 0):
+            restored = Watchlist(self.store, clock=lambda: self.now)
+            self.assertEqual(restored.refresh(), count)
+            self.assertEqual(restored.unread_count(), 0)
+            self.assertEqual(restored.history(*self.key), history)
+            row = restored.get(*self.key)
+            self.assertEqual(row['requested_at'], requested_at)
+            self.assertEqual(row['next_check_at'], 1100 + 86400000)
+            self.assertEqual(row['status'], 'waiting_for_quality')
+        self.now = row['next_check_at']
+        self.assertEqual(restored.due(), [self.key])
+        self.store.ingest(local, [dict(found, catalog_quality='LOSSLESS')], territory='US',
+                          search_complete=True, observed_at=self.now)
+        restored.refresh()
+        restored.refresh()
+        self.assertEqual(restored.get(*self.key)['decision'], 'recommend')
+        self.assertEqual(sum(h['event'] == 'available' for h in restored.history(*self.key)), 1)
+
+    def test_automatic_missing_does_not_create_watches_or_revive_stopped_ones(self):
+        self.save()
+        self.save(country='CA', complete=False)
+        self.save(country='FR', observed=None)
+        self.watch.confirm(4, 'FR')
+        self.watch.confirm(4, 'FR')
+        self.assertEqual(sum(h['event'] == 'requested' for h in self.watch.history(4, 'FR')), 1)
+        self.watch.unwatch(4, 'FR')
+        only, = self.watch.missing_page()
+        self.assertTrue(only['automatic'])
+        self.assertEqual(only['territory'], 'US')
+        self.assertEqual(self.watch.entries(), [])
+        self.watch.db.execute('CREATE TABLE sync_queue(album_id,territory,due)')
+        self.watch.db.executemany('INSERT INTO sync_queue VALUES (4,?,9000)', [('US',), ('FR',), ('CA',)])
+        self.watch.schedule_missing()
+        self.assertEqual(self.watch.missing_page()[0]['next_check_at'], 1400)
+        self.assertEqual(dict(self.watch.db.execute('SELECT territory,due FROM sync_queue')),
+                         {'US': 1400, 'CA': 9000, 'FR': 9000})
+        self.watch.db.execute('UPDATE sync_queue SET due=500')
+        self.watch.schedule_missing(*self.key)
+        self.assertEqual(self.watch.missing_page()[0]['next_check_at'], 500)
+        self.now += 1
+        self.save(edition())
+        self.watch.schedule_missing()
+        self.assertEqual(self.watch.missing_page(), [])
 
     def test_review_is_not_absence_and_errors_preserve_history(self):
         alternate = edition('HI_RES_LOSSLESS')
@@ -147,7 +210,7 @@ class WatchTests(unittest.TestCase):
             self.watch.watch(4, country)
             self.now += 1
         self.watch.unwatch(4, 'DE')
-        self.save(edition())
+        self.save(edition('HI_RES_LOSSLESS'))
         self.watch.refresh()
         with patch.object(self.watch, 'entries', side_effect=AssertionError('unbounded listing')):
             self.assertEqual(self.watch.unread_count(), 1)

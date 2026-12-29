@@ -92,6 +92,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_default_off_and_owner_only_files(self):
         self.assertFalse(arguments([]).enable_sync)
+        self.assertFalse(arguments([]).rolling_24h)
+        self.assertTrue(arguments(['--rolling-24h']).rolling_24h)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             arguments(['--enable-sync'])
         path = self.database.with_name('session')

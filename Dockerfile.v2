@@ -11,7 +11,7 @@ COPY src/music_upgrader/__init__.py src/music_upgrader/authentication.py \
      src/music_upgrader/policy.py src/music_upgrader/track_matching.py \
      src/music_upgrader/offline_archive.py src/music_upgrader/offline_quality.py \
      src/music_upgrader/offline_discovery.py src/music_upgrader/offline_store.py \
-     src/music_upgrader/offline_watch.py src/music_upgrader/offline_portal.py \
+     src/music_upgrader/offline_watch.py src/music_upgrader/offline_choices.py src/music_upgrader/offline_portal.py \
      src/music_upgrader/v2_catalog.py src/music_upgrader/v2_sync.py \
      src/music_upgrader/v2_runtime.py /app/src/music_upgrader/
 COPY src/music_upgrader/offline-ui/ /app/src/music_upgrader/offline-ui/
