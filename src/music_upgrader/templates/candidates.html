@@ -1,15 +1,17 @@
 {% extends 'base.html' %}
+{% block title %}Upgrade results{% endblock %}
 {% block head %}<script src="/static/candidates.js" defer></script>{% endblock %}
 {% block content %}
 <div class="page-content page-candidates">
-<h2>Candidates</h2>
-{% if scan %}<div id="candidate-state" data-scan-id="{{scan.id}}" data-running="{{'true' if scan.state in ['pending','running'] else 'false'}}"></div>{% endif %}
-<p>Find potential upgrades across your library, then create a plan from the albums you want. Downloads and imports start only when you choose them.</p>
+<a class="text-link" href="/upgrades">← Upgrades</a>
+<div class="page-heading"><h1>Upgrade results</h1><a href="/find">Find an album</a></div>
+{% if scan %}<div id="candidate-state" data-scan-id="{{scan.id}}" data-eligible="{{eligible|default([])|join(',')}}" data-running="{{'true' if scan.state in ['pending','running'] else 'false'}}"></div>{% endif %}
+
 {% if scan %}
 {% set triage = scan.triage_counts|default({}) %}
 {% if triage %}
 <section class="backlog-overview" aria-label="Backlog overview">
-<h3>Review inbox</h3>
+<h2>Review inbox</h2>
 <p>Resolve albums here without creating a plan. <strong>Keeping current files does not stop future scheduled lookups.</strong></p>
 <div class="backlog-summary">
 <a href="/candidates?scan_id={{scan.id}}&amp;show=candidates">Upgrades ready <strong>{{triage.ready|default(0)}}</strong></a>
@@ -18,7 +20,12 @@
 <a href="/candidates?scan_id={{scan.id}}&amp;show=waiting">Waiting for system <strong>{{triage.waiting|default(0)}}</strong></a>
 <a href="/candidates?scan_id={{scan.id}}&amp;show=resolved">Resolved for now <strong>{{triage.resolved|default(0)}}</strong></a>
 </div>
-<form method="post" action="/candidates/{{scan.id}}/backlog/preview"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="scope" value="all"><button class="button-primary">Organize backlog</button><p>Preview grouped recommendations, inspect exceptions, then choose what to resolve. No downloads or imports start.</p></form>
+<details><summary>Organize backlog · entire scan</summary><form method="post" action="/candidates/{{scan.id}}/backlog/preview"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="scope" value="all"><p>Includes all unresolved groups, regardless of filters or checkboxes. Nothing is resolved until you confirm the preview.</p>
+<label>Scope <select name="bucket"><option value="">All unresolved groups</option>
+<option value="no_proven_upgrade">No proven upgrade</option><option value="no_match">No matching edition</option>
+<option value="needs_choice">Needs your choice</option><option value="waiting">Waiting for system</option>
+</select></label>
+<button>Preview across entire scan</button></form></details>
 {% if request.args.get('undone') is not none %}<p role="status">Restored {{request.args.get('undone')}} resolutions. {{request.args.get('unchanged','0')}} newer or changed findings were left unchanged.</p>{% endif %}
 {% if request.args.get('show') == 'resolved' %}
 <p>These albums are resolved for now and still receive scheduled lookups. Unchanged findings stay resolved; meaningful new evidence can bring them back.</p>
@@ -31,9 +38,18 @@
 {% set active = request.args.get('sort','artist') == field %}
 <a class="column-sort" href="/candidates?{{dict(request.args, scan_id=scan.id, sort=field, direction=('desc' if active and request.args.get('direction','asc') == 'asc' else 'asc'))|urlencode}}" aria-label="Sort by {{label}} {{'descending' if active and request.args.get('direction','asc') == 'asc' else 'ascending'}}">{{label}}{% if active %} {{'↓' if request.args.get('direction') == 'desc' else '↑'}}{% endif %}</a>
 {%- endmacro %}
-<form method="post" action="/candidates/{{scan.id}}/plans" id="candidate-selection">
+<form method="post" action="/candidates/{{scan.id}}/selection?{{request.args|urlencode}}" id="candidate-selection">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<div class="backlog-actions"><button class="button-primary">Create plan from selected albums</button><button formaction="/candidates/{{scan.id}}/backlog/preview">Review selected without a plan</button></div>
+<div class="actions">
+  <label>Artist or album <input type="search" name="query" value="{{request.args.get('query','')}}" form="candidate-filters"></label>
+  <button type="submit" form="candidate-filters">Search results</button>
+</div>
+<div class="backlog-actions" id="selection-actions">
+  <p id="selection-count" role="status">Only albums checked on this page will be submitted.</p>
+  <button class="button-primary" id="selection-review">Review selection</button>
+  <button type="button" id="selection-clear" hidden>Clear selection</button>
+</div>
+<p class="muted">Review before creating a plan or resolving selected albums. Downloads and imports require separate approval.</p>
 <div class="table-scroll"><table class="candidate-table"><thead><tr>
 <th scope="col">Select<br><button type="submit" form="candidate-filters">Apply filters</button><a class="clear-filters" href="/candidates?scan_id={{scan.id}}">Clear filters</a></th>
 <th scope="col">{{sort_link('artist','Artist')}} / {{sort_link('album','Album')}}</th>
@@ -63,8 +79,8 @@
 <td>{% if item.error_active and item.state not in ('planned', 'unavailable', 'pending') %}
 {% set visible.retries = visible.retries + [item.album_id] %}
 <button type="submit" form="retry-one" name="album_ids" value="{{item.album_id}}">Retry check</button>
-{% elif item.state in ['candidate','needs_review'] and bucket not in ['resolved','waiting'] %}<input type="checkbox" name="album_ids" value="{{item.album_id}}" aria-label="Select {{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}">{% else %}—{% endif %}</td>
-<td>{{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}</td>
+{% elif (item.state in ['candidate','needs_review'] or (item.state == 'skipped' and bucket in ['no_proven_upgrade','no_match'])) and bucket not in ['resolved','waiting','other'] and not item.tidal_request %}<input type="checkbox" name="album_ids" value="{{item.album_id}}" aria-label="Select {{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}">{% if item.state == 'skipped' %}<small>Review only</small>{% endif %}{% else %}—{% endif %}</td>
+<td><a href="/candidates/{{scan.id}}/albums/{{item.album_id}}?{{origin|default('from=results')}}">{{item.artist or 'Unknown artist'}} — {{item.title or ('Album #' ~ item.album_id)}}</a></td>
 <td>{% if item.library %}{{item.library.files|default([])|candidate_quality_summary}}{% else %}Not checked{% endif %}</td>
 <td>{% if item.tidal %}{{item.tidal.title}} · {{item.tidal.catalog_quality|replace('_',' ')}}{% else %}—{% endif %}</td>
 <td>{% if item.tidal_request %}Missing from Tidal — requested<br>{{item.tidal_request.requested_at|utc_time}}{% else %}{{item.triage_label|default(item.state|replace('_',' ')|title)}}{% if item.resolution %}<br>Resolved {{item.resolution.created_at|utc_time}} · Scheduled lookups continue{% endif %}{% if item.state == 'unavailable' %}<br>{{item.unavailable_reason}}{% elif item.reason %}<br>{{item.reason}}{% endif %}{% endif %}{% if item.matching_diagnostics %}<details><summary>Matching details</summary><p>{{item.matching_diagnostics.search_pages}} search pages · {{'Complete' if item.matching_diagnostics.search_complete else 'Incomplete'}}</p>{% for evidence in item.matching_diagnostics.quality_evidence|default([]) %}<p>{{evidence.artist}} — {{evidence.title}}: {{evidence.catalog_quality or 'Quality unknown'}} · {{evidence.upgrade_potential}}</p>{% endfor %}{% for candidate in item.matching_diagnostics.candidates %}{% if candidate.identity %}<p>{{candidate.artist}} — {{candidate.title}} · {{candidate.matched}} aligned · {{candidate.missing}} unmatched · {{candidate.extra}} extra{% if candidate.reasons %} · {{candidate.reasons|join('; ')}}{% endif %}</p>{% elif candidate.reasons and 'Album title differs' not in candidate.reasons %}<p>{{candidate.artist}} — {{candidate.title}} ({{candidate.id}}): {{candidate.reasons|join('; ')}}</p>{% endif %}{% endfor %}</details>{% endif %}{% if item.plan_id %}<br><a href="/plans/{{item.plan_id}}">Open plan</a>{% endif %}</td>
@@ -85,6 +101,23 @@
 <button>Retry all failed checks shown ({{visible.retries|length}})</button>
 </form>
 {% endif %}
-{% else %}<p>Automatic discovery is preparing your library. View Status for metadata freshness and Tidal lookup progress.</p>{% endif %}
+{% else %}<p>Automatic discovery is preparing your library. View <a href="/status">System health</a> for metadata freshness and Tidal lookup progress.</p>{% endif %}
+<details class="panel">
+  <summary>Discovery controls</summary>
+  <p>Routine checks are automatic. Use a manual scan only when needed. Scheduled request limits still apply.</p>
+  {% if scan and scan.state != 'running' %}
+  <form method="post" action="/candidates/{{scan.id}}/resume">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    <button>Resume this scan and retry review items</button>
+  </form>
+  {% endif %}
+  {% if not scan or scan.state != 'running' %}
+  <form method="post" action="/candidates/scan">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    <label><input type="checkbox" name="include_previous"> Include previously decided albums</label>
+    <button>Start a new discovery scan</button>
+  </form>
+  {% else %}<p>Discovery is running. <a href="/status">View progress</a></p>{% endif %}
+</details>
 </div>
 {% endblock %}

@@ -1,19 +1,31 @@
 {% extends 'base.html' %}
+{% block title %}Review import · {{review.title}}{% endblock %}
 {% block head %}<script src="/static/plan-actions.js" defer></script>{% endblock %}
 {% block content %}
-<div class="page-content page-import-review">
-<a href="/plans/{{review.plan_id}}">Back to plan</a>
-<h2>Review import tracks</h2>{% if review.partial %}<p>Partial upgrade: import these {{review.rows|length}} verified tracks. Missing or failed tracks will keep their existing library files.</p>{% endif %}
-<p>{{review.artist}} — {{review.title}}</p>
+<div class="page-content page-import-review stack">
+{% set back = '/plans/' ~ review.plan_id ~ '#job-' ~ review.job_id %}
+<a href="{{back}}">Back to plan</a>
+<div class="page-heading">
+  <div><p class="eyebrow">{{review.artist}} · {{review.title}}</p><h1>Review import tracks</h1></div>
+  <span class="pill {{ 'warning' if not review.can_review }}">{{ 'Review blocked' if not review.can_review else 'Check assignments' }}</span>
+</div>
+<section class="panel stack">
+<h2>{{'Partial upgrade' if review.partial else 'Complete release'}}</h2>
+<p><strong>Replace {{replaced}} library {{'track' if replaced == 1 else 'tracks'}}{% if bonus %} and add {{bonus}} bonus {{'track' if bonus == 1 else 'tracks'}}{% endif %}.</strong>
+{% if review.partial %}Missing or failed tracks will keep their existing library files. {{retained}} library tracks remain unchanged.{% endif %}</p>
+<p>Measured audio · {{measured}}</p>
 {% if review.target_release %}
 <p><strong>Switch to Lidarr release {{review.target_release.id}} · {{review.target_release.title}}</strong> · {{review.tracks|length}} tracks, including any extras.</p>
 {% if review.target_release.musicbrainz_release_id %}<p>MusicBrainz release {{review.target_release.musicbrainz_release_id}}</p>{% endif %}
 <p>Check all assignments. To change the target release, correct its identification in Lidarr and refresh.</p>
-{% else %}<p>Lidarr could not match every file to the current library release. Assign each staged file to its corresponding library track. Nothing is imported until you accept below.</p>{% endif %}
+{% else %}
+<p>Current release · {{release.title if release and release.title else review.title}}{% if release and release.disambiguation %} · {{release.disambiguation}}{% endif %}</p>
+<p>Assign each staged file to its corresponding library track. Nothing is imported until you accept below.</p>{% endif %}
+</section>
 {% if review_error %}<p role="alert">{{review_error}}</p>{% endif %}
 {% for blocker in review.blockers %}<p role="alert">{{blocker}}</p>{% endfor %}
 <p><a href="/plans/{{review.plan_id}}/downloads/{{review.job_id}}/{{"review-partial" if review.partial else "review"}}">Refresh identification</a>{% if review.lidarr_url %} · <a href="{{review.lidarr_url}}" target="_blank" rel="noopener">Open Lidarr</a>{% endif %}</p>
-<form method="post" action="/plans/{{review.plan_id}}/downloads/{{review.job_id}}/{{"accept-reviewed-partial" if review.partial else "accept-reviewed"}}" data-import-action>
+<form class="panel stack" method="post" action="/plans/{{review.plan_id}}/downloads/{{review.job_id}}/{{"accept-reviewed-partial" if review.partial else "accept-reviewed"}}" data-import-action>
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="review_token" value="{{review.token}}">
 <div class="table-scroll"><table>
 <caption>Staged files and target tracks</caption>
@@ -24,7 +36,7 @@
 <td>{% for issue in row.issues %}{{issue}}{% if not loop.last %}<br>{% endif %}{% else %}Matched{% endfor %}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% if not review.target_release %}<p>Use each selected library track once. Only the verified files listed here will be imported. Other library tracks stay as they are. This does not override an edition mismatch.</p>{% endif %}
-<button class="button-primary" {% if not review.can_review %}disabled{% endif %}>Accept reviewed import</button>
+<div class="actions"><button class="button-primary" {% if not review.can_review %}disabled{% endif %}>Accept reviewed import</button> <a href="{{back}}">Decide later</a></div>
 <p data-import-feedback role="status" aria-live="polite"></p>
 <p>Lidarr will import these files into the selected library tracks. Staged files remain until import is verified.</p>
 </form>

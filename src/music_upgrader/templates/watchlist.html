@@ -1,27 +1,44 @@
 {% extends 'base.html' %}
+{% from 'art.jinja' import cover %}
 {% block content %}
-<div class="page-content page-plans">
-<h2>Tidal Request Watchlist</h2>
-<nav aria-label="Watchlist views"><a href="/plans">Plans</a> · <a href="/plans?watch=all">All requests</a>
-{% for key,label in labels.items() %} · <a href="/plans?watch={{key}}" {% if view == key %}aria-current="page"{% endif %}>{{label}} ({{rows|selectattr('bucket','equalto',key)|list|length}})</a>{% endfor %}</nav>
-<p>Checks run in the background under the catalog rate limits. Refresh for progress. Acknowledging an upgrade keeps the approved edition in its plan.</p>
-<form method="post" action="/plans/watchlist">
-<input type="hidden" name="csrf" value="{{csrf}}">
-<button class="button-primary" name="action" value="all">Check all pending requests</button>
-<a href="/settings#watch-settings">Change schedule</a>
-</form>
-<div class="table-scroll"><table><thead><tr><th>Artist / album</th><th>Requested</th><th>Last checked</th><th>Next check</th><th>Result</th><th>Actions</th></tr></thead><tbody>
-{% for row in rows if view == 'all' or row.bucket == view %}
-<tr><td>{{row.artist}} — {{row.title}}<br><a href="/plans/{{row.run_id}}">Open plan</a></td>
-<td>{{row.requested_at|utc_time}}</td><td>{{row.checked_at|utc_time if row.checked_at else 'Not yet checked'}}</td>
-<td>{% if row.queued_at %}Queued{% elif row.due %}{{row.due|utc_time}}{% elif row.resolved_at %}Complete{% else %}Paused{% endif %}</td>
-<td><strong>{{labels[row.bucket]}}</strong>{% if row.reason %}<br>{{row.reason}}{% endif %}</td>
-<td><form method="post" action="/plans/watchlist">
-<input type="hidden" name="csrf" value="{{csrf}}">
-<input type="hidden" name="request_id" value="{{row.id}}">
-{% if row.resolved_at %}<button name="action" value="acknowledge">Acknowledge</button>
-{% elif not row.queued_at %}<button name="action" value="check">Check now</button>{% else %}Queued{% endif %}
-</form></td></tr>
-{% else %}<tr><td colspan="6">No requests in this view.</td></tr>{% endfor %}
-</tbody></table></div></div>
+<div class="page-content page-watchlist">
+  <div class="page-heading"><h1>Tidal Request Watchlist</h1><a href="/settings#watch-settings">Change schedule</a></div>
+  <nav class="tabs" aria-label="Watchlist views">
+    <a href="/plans?watch=all" {% if view=='all' %}aria-current="page"{% endif %}>All requests</a>
+    {% for key in ['available','review','waiting'] %}
+    <a href="/plans?watch={{key}}" {% if view == key %}aria-current="page"{% endif %}>{{labels[key]}} ({{rows|selectattr('bucket','equalto',key)|list|length}})</a>
+    {% endfor %}
+  </nav>
+  <p class="muted">Checks run in the background. Acknowledging an upgrade keeps the approved edition in its plan.</p>
+  <div class="record-list">
+    {% for row in rows|sort(attribute='bucket') if view == 'all' or row.bucket == view %}
+      <article class="record-line">
+        {{cover(row.album_id|default(0))}}
+        <div class="record-name">
+          <strong>{{row.artist}} — {{row.title}}</strong>
+          <span>Next check · {% if row.queued_at %}Queued{% elif row.due %}{{row.due|utc_time}}{% elif row.resolved_at %}Complete{% else %}Paused{% endif %}</span>
+          <details><summary>Check history</summary>
+            <p>Requested {{row.requested_at|utc_time}}<br>Last checked · {{row.checked_at|utc_time if row.checked_at else 'Not yet checked'}}</p>
+            {% if row.reason %}<p>{{row.reason}}</p>{% endif %}
+          </details>
+        </div>
+        <span class="pill {{'warning' if row.bucket=='review' else 'neutral' if row.bucket=='waiting'}}">{{labels[row.bucket]}}</span>
+        <div class="actions">
+          <a href="/plans/{{row.run_id}}">Open plan</a>
+          <form method="post" action="/plans/watchlist">
+            <input type="hidden" name="csrf" value="{{csrf}}">
+            <input type="hidden" name="request_id" value="{{row.id}}">
+            {% if row.resolved_at %}<button name="action" value="acknowledge">Acknowledge</button>
+            {% elif not row.queued_at %}<button name="action" value="check">Check now</button>{% else %}Queued{% endif %}
+          </form>
+        </div>
+      </article>
+    {% else %}<div class="empty-state">No requests in this view.</div>{% endfor %}
+  </div>
+  <form method="post" action="/plans/watchlist" class="actions">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    <button name="action" value="all">Check all pending requests</button>
+    <span class="muted">Includes requests outside this filter. Catalog rate limits apply.</span>
+  </form>
+</div>
 {% endblock %}

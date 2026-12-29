@@ -318,7 +318,15 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
     @app.get('/')
     @protected
     def index():
-        return redirect('/library')
+        return redirect('/upgrades')
+
+    @app.get('/upgrades')
+    @protected
+    def upgrades_page():
+        from .upgrade_queue import queue_view
+        queue = queue_view(service, selected_scan(), planning.country, imports is not None,
+                           request.args.get('page', 1, type=int))
+        return page('upgrades.html', queue=queue)
 
     def latest_attempts():
         latest = {}
@@ -369,10 +377,61 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
     @app.get('/candidates')
     @protected
     def candidates_page():
+        from .upgrade_queue import selectable
+        from urllib.parse import urlencode
         scan = selected_scan(request.args.get('scan_id'))
+        eligible = []
         if scan:
+            eligible = [item['album_id'] for item in scan['items'] if selectable(item)]
             scan = automation_service().view_scan(scan['id'], **candidate_filters())
-        return page('candidates.html', scan=scan, inventory_progress=scan['progress'] if scan else automation_service().inventory_status())
+            query = request.args.get('query', '').strip().casefold()
+            if query:
+                scan['items'] = [item for item in scan['items'] if query in
+                                 f"{item.get('artist') or ''} {item.get('title') or ''}".casefold()]
+        origin = urlencode(dict(request.args) | {'from': 'results'})
+        return page('candidates.html', scan=scan, eligible=eligible, origin=origin,
+                    inventory_progress=scan['progress'] if scan else automation_service().inventory_status())
+
+    @app.get('/candidates/<scan_id>/albums/<int:album_id>')
+    @protected
+    def candidate_album(scan_id, album_id):
+        from urllib.parse import urlencode
+        from .upgrade_queue import estimate, quality, selectable
+        from .track_matching import alignment
+        scan = selected_scan(scan_id)
+        item = next((i for i in scan['items'] if i['album_id'] == album_id), None)
+        if not item:
+            raise PlanningError('Album not found in this scan', 404)
+        back, label = '/upgrades', 'Upgrades'
+        if request.args.get('from') == 'find':
+            search = {'q': request.args.get('q', '')}
+            if request.args.get('page', type=int):
+                search['page'] = request.args.get('page', type=int)
+            back, label = '/find?' + urlencode(search), 'Find an album'
+        elif request.args.get('from') == 'results':
+            args = {k: v for k, v in request.args.items() if k != 'from'}
+            back, label = '/candidates?' + urlencode(args | {'scan_id': scan_id}), 'All results'
+        elif request.args.get('page', type=int):
+            back += '?' + urlencode({'page': request.args.get('page', type=int)})
+        library = item.get('library_evidence') or item.get('library') or {}
+        tidal = item.get('catalog_evidence') or item.get('tidal') or {}
+        evidence, pairs = {}, []
+        if library.get('tracks') and tidal.get('tracks'):
+            evidence, pairs = alignment(library, tidal)
+        return page('album-detail.html', scan_id=scan_id, item=item, back=back, back_label=label,
+                    can_select=selectable(item), can_plan=selectable(item, for_plan=True),
+                    evidence=evidence, pairs=pairs,
+                    existing=quality(library.get('files', [])), target=estimate(tidal), tidal=tidal)
+
+    @app.post('/candidates/<scan_id>/selection')
+    @protected
+    def candidate_selection(scan_id):
+        from .upgrade_queue import selected_items, selectable
+        from urllib.parse import urlencode
+        items = selected_items(selected_scan(scan_id), request.form.getlist('album_ids'))
+        review_only = {item['album_id'] for item in items if not selectable(item, for_plan=True)}
+        return page('candidate-selection.html', scan_id=scan_id, selected=items, review_only=review_only,
+                    back='/candidates?' + urlencode(dict(request.args) | {'scan_id': scan_id}))
 
     def backlog_service():
         from .backlog import BacklogService
@@ -462,8 +521,9 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
     @app.post('/candidates/<scan_id>/plans')
     @protected
     def candidate_plan(scan_id):
-        selected_scan(scan_id)
-        plan = automation_service().create_candidate_plan(scan_id, [int(x) for x in request.form.getlist('album_ids')])
+        from .upgrade_queue import selected_items
+        items = selected_items(selected_scan(scan_id), request.form.getlist('album_ids'), for_plan=True)
+        plan = automation_service().create_candidate_plan(scan_id, [item['album_id'] for item in items])
         return redirect('/plans/' + plan['id'])
 
     @app.route('/api/v1/candidates/scans', methods=['GET', 'POST'])
@@ -496,6 +556,33 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         data = payload(['album_ids'])
         selected_scan(scan_id)
         return jsonify(automation_service().create_candidate_plan(scan_id, data.get('album_ids', []))), 201
+
+    @app.get('/find')
+    @protected
+    def find_album():
+        # Read the local inventory only. Opening the artist browser is explicit.
+        query = request.args.get('q', '').strip()[:200]
+        terms = query.casefold().split()
+        number = max(1, request.args.get('page', 1, type=int))
+        with service.connect() as db:
+            rows = db.execute("""
+                SELECT l.album_id, l.artist_id, d.scan_id,
+                       json_extract(l.summary_json, '$.artist') AS artist,
+                       json_extract(l.summary_json, '$.title') AS title,
+                       json_extract(l.summary_json, '$.release_date') AS released
+                FROM lidarr_albums l
+                LEFT JOIN discovery_items d ON d.album_id=l.album_id AND
+                    d.scan_id=(SELECT id FROM discovery_scans ORDER BY rowid DESC LIMIT 1)
+                WHERE l.available=1 ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE, l.album_id
+            """)
+            matches = []
+            for row in rows:
+                label = f"{row['artist']} {row['title']}".casefold()
+                if all(term in label for term in terms):
+                    matches.append(dict(row))
+        number = min(number, max(1, (len(matches) + 24) // 25))
+        return page('find.html', albums=matches[(number-1)*25:number*25],
+                    total=len(matches), number=number, query=query)
 
     @app.get('/library')
     @protected
@@ -592,39 +679,18 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         downloads = acquisition.status(plan_id)
         for job in downloads['jobs']:
             tracks = (job.get('report') or {}).get('tracks', [])
-            job['existing_quality'] = quality_summary(tracks, 'baseline')
+            job['existing_quality'] = quality_summary([t for t in tracks if not t.get('bonus')], 'baseline')
             job['downloaded_quality'] = quality_summary(tracks, 'delivered')
             job['imports_available'] = imports is not None
             job['retry_key'] = secrets.token_urlsafe(24)
-        downloads['imports_active'] = any((job.get('decision') or {}).get('state') in ('pending', 'importing') for job in downloads['jobs'])
-        for job in downloads['jobs']:
-            job['actions_blocked'] = any(other['album_id'] == job['album_id'] and
-                (other['state'] in ('queued','submitting','downloading','verifying','needs_reconciliation') or
-                 (other.get('decision') or {}).get('state') in ('pending','importing','unknown')) for other in downloads['jobs'])
             job['retry_supported'] = hasattr(getattr(acquisition, 'worker', None), 'submit_retry')
+        from .plan_display import plan_display
         plan = planning.plan(plan_id)
         for album in plan['albums']:
             library = (album.get('confirmation') or album.get('match') or {}).get('library', {})
             album['existing_quality'] = quality_summary([{'file': f} for f in library.get('files', [])], 'file').replace(' — see tracks below', '')
-        latest = {job['album_id']: job for job in downloads['jobs']}
-        downloads['unstarted_albums'] = [album for album in plan['albums'] if album['album_id'] not in latest]
-        for album in plan['albums']:
-            job = latest.get(album['album_id'])
-            decision = (job or {}).get('decision') or {}
-            if decision:
-                album['progress_label'] = {'imported': 'Imported', 'importing': 'Importing…', 'pending': 'Import submitted',
-                    'rejected': 'Rejected', 'unknown': 'Import needs review', 'failed': 'Import failed'}.get(decision.get('state'), 'Decision recorded')
-            elif job and job['state'] == 'complete':
-                album['progress_label'] = 'Awaiting import decision' if (job.get('report') or {}).get('outcome') == 'eligible' else 'Verification needs review'
-            elif job:
-                album['progress_label'] = job['state'].replace('_', ' ').title()
-        if 'summary' not in downloads:
-            # Also support existing integrations supplying their own status view.
-            downloads['summary'] = {'total': len(plan['albums']), 'verified': sum(job['state'] == 'complete' for job in latest.values()),
-                'ready': sum(a['state'] == 'confirmed' and not a.get('confirmation_stale') for a in downloads['unstarted_albums']),
-                'matching': sum(not a.get('confirmation') and (a.get('match') or {}).get('state') == 'pending' for a in downloads['unstarted_albums']),
-                'needs_choice': 0}
-        return page('plan.html', plan=plan, downloads=downloads, download_key=secrets.token_urlsafe(24))
+        return page('plan.html', plan=plan, downloads=downloads, progress=plan_display(plan, downloads),
+                    download_key=secrets.token_urlsafe(24))
 
     @app.route('/plans/<plan_id>/edit', methods=['GET', 'POST'])
     @protected
@@ -679,11 +745,51 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
             return imports.reject(job_id, reason)
         return getattr(imports, action)(job_id)
 
+    @app.route('/plans/<plan_id>/downloads/<job_id>/reject-confirmation', methods=['GET', 'POST'])
+    @protected
+    def reject_confirmation_page(plan_id, job_id):
+        if imports is None:
+            raise PlanningError('Import actions are not configured', 503)
+        with service.connect() as db:
+            job = db.execute('SELECT * FROM download_jobs WHERE run_id=? AND id=?', (plan_id, job_id)).fetchone()
+            if not job:
+                raise PlanningError('Download does not belong to this plan', 404)
+            library = planning.job_confirmation(db, dict(job))['library']
+        if imports.status(job_id):
+            raise PlanningError('A decision is already recorded for this attempt.', 409)
+        from .planning import content_hash
+        _, _, _, entries = imports.evidence(job_id)
+        selection = content_hash(dict(plan_id=plan_id, job_id=job_id, entries=entries))
+        if request.method == 'POST':
+            if request.form.getlist('confirm_rejection') != [selection]:
+                raise PlanningError('Confirm the album and current staged files before rejecting.', 409)
+            import_action(plan_id, job_id, 'reject', reason=request.form.get('reason', ''))
+            return redirect('/plans/' + plan_id + '#job-' + job_id)
+        return page('reject-confirmation.html', library=library, entries=entries,
+                    plan_id=plan_id, job_id=job_id, selection=selection)
+
+    def review_screen(plan_id, job_id, action, error=None):
+        review = import_action(plan_id, job_id, action)
+        with service.connect() as db:
+            job = dict(db.execute('SELECT * FROM download_jobs WHERE run_id=? AND id=?',
+                                  (plan_id, job_id)).fetchone())
+            library = planning.job_confirmation(db, job)['library']
+        import json
+        report = json.loads(job['evidence_json'] or '{}')
+        from .track_review import importable_tracks
+        tracks = importable_tracks(report) if review['partial'] else report.get('tracks', [])
+        bonus = sum(bool(t.get('bonus')) for t in tracks)
+        replaced = len(review['rows']) - bonus
+        return page('import-review.html', review=review, review_error=error, bonus=bonus,
+                    replaced=replaced, retained=max(0, len(library['tracks']) - replaced),
+                    release=library.get('tracked_release'), measured=quality_summary(tracks, 'delivered'))
+
     @app.get('/plans/<plan_id>/downloads/<job_id>/review')
     @app.get('/plans/<plan_id>/downloads/<job_id>/review-partial')
     @protected
     def import_review_page(plan_id, job_id):
-        return page('import-review.html', review=import_action(plan_id, job_id, 'review-partial' if request.path.endswith('review-partial') else 'review'))
+        action = 'review-partial' if request.path.endswith('review-partial') else 'review'
+        return review_screen(plan_id, job_id, action)
 
     @app.post('/plans/<plan_id>/downloads/<job_id>/<action>')
     @protected
@@ -695,7 +801,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         if action in ('accept-reviewed', 'accept-reviewed-partial'):
             paths, ids = request.form.getlist('path'), request.form.getlist('track_id')
             if len(paths) != len(ids) or not all(value.isdecimal() for value in ids):
-                return page('import-review.html', review=import_action(plan_id, job_id, review_action), review_error='Choose a library track for every staged file.'), 400
+                return review_screen(plan_id, job_id, review_action, 'Choose a library track for every staged file.'), 400
             mapping = [dict(path=path, track_id=int(identifier)) for path, identifier in zip(paths, ids)]
         try:
             import_action(plan_id, job_id, action, request.form.get('reason', ''), mapping, request.form.get('review_token'), request.form.get('idempotency_key'))
@@ -704,7 +810,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         except PlanningError as error:
             if action not in ('accept-reviewed', 'accept-reviewed-partial'):
                 raise
-            return page('import-review.html', review=import_action(plan_id, job_id, review_action), review_error=str(error)), error.status_code
+            return review_screen(plan_id, job_id, review_action, str(error)), error.status_code
         return redirect('/plans/' + plan_id)
 
     @app.route('/api/v1/plans/<plan_id>/downloads/<job_id>/<action>', methods=['GET', 'POST'])

@@ -1,9 +1,11 @@
 {% extends 'base.html' %}
+{% block title %}Review backlog{% endblock %}
 {% block head %}<script src="/static/candidates.js" defer></script>{% endblock %}
 {% block content %}
 <div class="page-content page-backlog-preview">
-<a href="/candidates?scan_id={{preview.scan_id}}&amp;show=backlog">Back to Candidates</a>
-<h2>Organize backlog</h2>
+<a href="/candidates?scan_id={{preview.scan_id}}&amp;show=backlog">Back to upgrade results</a>
+<h1>Organize backlog</h1>
+<p><strong>{{preview['items']|length}} albums · {{'entire scan, selected group' if request.form.get('bucket') else 'entire scan' if request.form.get('scope') == 'all' else 'selected albums only'}}</strong></p>
 <p>Review these recommendations, then resolve the albums you choose. Nothing has been resolved yet. No plans, downloads or imports are created.</p>
 <p><strong>Every album stays eligible for scheduled lookups.</strong> The same findings stay resolved; a new plausible edition, better quality evidence, changed library files or changed upgrade rules can bring an album back.</p>
 {% if preview['items'] %}
@@ -17,7 +19,7 @@
 {% for group in preview['items']|groupby('triage_label') %}
 <section class="backlog-group" data-backlog-group>
 <h3>{{group.grouper}} <span class="backlog-count">{{group.list|length}}</span></h3>
-<div class="backlog-group-actions"><button type="button" data-select-group="all">Select this group</button><button type="button" data-select-group="none">Clear this group</button></div>
+<div class="backlog-group-actions" hidden><button type="button" data-select-group="all">Select this group</button><button type="button" data-select-group="none">Clear this group</button></div>
 {% if group.list[0].triage_bucket == 'no_proven_upgrade' %}<p>The saved evidence does not show an improvement over your current files. This does not prove no better version exists.</p>
 {% elif group.list[0].triage_bucket == 'no_match' %}<p>No matching Tidal edition was found in the saved completed search. This does not mean the album is unavailable everywhere.</p>
 {% elif group.list[0].triage_bucket == 'waiting' %}<p>These albums need more system work, not an edition decision. Scheduled checks and retries continue under your existing limits.</p>{% endif %}
@@ -34,6 +36,6 @@
 {% endfor %}
 <p>You can undo a resolution from the Resolved view. These choices do not permanently exclude albums.</p>
 </form>
-{% else %}<p>No unresolved albums match this group. Return to Candidates to inspect another view.</p>{% endif %}
+{% else %}<p>No unresolved albums match this group. Return to upgrade results to inspect another view.</p>{% endif %}
 </div>
 {% endblock %}

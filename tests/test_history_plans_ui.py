@@ -28,7 +28,7 @@ class HistoryPlansUiTests(unittest.TestCase):
   self.assertEqual(sorted(labels,key=actions.index),labels)
   self.assertEqual(actions.count('class="plan-action"'),4)
   nav=html[html.index('<nav aria-label="Main navigation">'):html.index('</nav>')]
-  labels=['Status','Candidates','Plans','History','Library','Settings']
+  labels=['Upgrades','Plans','History','Library','Find an album','Browse library','Watchlist','System health','Settings']
   self.assertEqual(sorted(labels,key=nav.index),labels)
 
  def test_plan_views_separate_pending_only_and_keep_mixed_active(self):
@@ -42,11 +42,11 @@ class HistoryPlansUiTests(unittest.TestCase):
    self.assertNotIn('All plans',html)
    self.assertIn('aria-current="page"',html)
 
- def test_only_status_template_contains_automatic_refresh(self):
+ def test_templates_do_not_interrupt_forms_by_reloading(self):
   root=Path(__file__).resolve().parents[1]/'src/music_upgrader'
   for path in (root/'templates').glob('*.html'):
    with self.subTest(template=path.name):
-    self.assertEqual('http-equiv="refresh"' in path.read_text(),path.name=='status.html')
+    self.assertNotIn('http-equiv="refresh"',path.read_text())
   for name in ('candidates.js','plan-actions.js'):
    script=(root/'static'/name).read_text()
    self.assertNotIn('location.reload',script)

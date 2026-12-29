@@ -78,7 +78,11 @@ The coordinator maintains a current Lidarr album/file metadata cache and persist
 
 Tidal discovery uses the saved file baseline and reads full track identity when matching. Missing or stale baselines wait for Lidarr without spending a new catalog batch slot. Quality-only changes reevaluate saved matching catalog evidence locally; identity changes queue normal catalog work. Local reevaluation never advances Tidal check dates, request counts or throughput history. Old combined-check history remains legacy evidence rather than newly measured Tidal-only activity.
 
-Candidates contains results, filters and plan selection, with Create plan above the table. Rechecks continue automatically under the saved discovery schedule. Status separates Lidarr freshness from Tidal scheduling, history, cooldowns and request activity. Startup automatically queues discovery.
+The authenticated landing page redirects to `/upgrades`. The queue combines saved scan results and plan attempts in `upgrade_queue.py`. It checks local staged evidence without contacting a provider. A link to a job opens the corresponding plan attempt. The display counts in `plan_display.py` distinguish completed transfers from measured eligibility, partial coverage and reviewable files. The HTTP API retains its original fields.
+
+The `/find` page searches saved Lidarr album summaries. The artist picker at `/library` retains its original source and refresh behavior. Advanced results at `/candidates` keep filters and sorting. The browser stores selected album IDs per scan in tab storage when available. Review lists every submitted ID and the server checks membership and eligibility again before plan creation. Whole-scan backlog review remains separate.
+
+Rechecks continue automatically under the saved discovery schedule. Status separates Lidarr freshness from Tidal scheduling, history, cooldowns and request activity. Startup automatically queues discovery.
 
 Discovery/login preferences, per-batch settings snapshots and hashed persistent browser sessions survive restarts. Connection credentials remain outside SQLite in an owner-only atomic configuration file. A shared-read/exclusive-write configuration gate keeps normal workers concurrent while switching all clients only at idle. Origin changes invalidate current discovery projections and refresh library inventory; historical snapshots and external-operation history remain intact.
 

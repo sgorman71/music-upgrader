@@ -1,0 +1,57 @@
+/* Library, saved plans, watchlist and decision history */
+.record-list {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  margin-block: 20px;
+}
+.record-line {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 24px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.record-line + .record-line { border-top: 1px solid var(--border); }
+.record-name { flex: 1 1 190px; min-width: 0; display: grid; gap: 4px; }
+.record-name > :first-child { color: var(--text); font-size: 16px; font-weight: 650; }
+.record-name > span, .record-name details { font-size: 14px; color: var(--muted); }
+.record-line details { max-width: 100%; }
+.record-line details[open] { flex-basis: 100%; }
+.record-line summary { color: var(--link); font-size: 14px; cursor: pointer; }
+.record-line form { margin: 0; }
+.record-line .plan-row-actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.record-line .manage form { margin-block: 10px; }
+.record-list .empty-state { padding: 28px; }
+.page-find form[role=search] { margin: 22px 0 12px; }
+#album-search { flex: 1 1 250px; width: auto; margin: 0; min-width: 0; }
+.page-settings section { scroll-margin-block-start: 6rem; margin-top: 24px; }
+.page-settings section h3 { margin-top: 0; }
+.page-settings form[action="/settings/discovery"], .page-settings form[action="/settings/config"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(270px,100%),1fr));
+  align-items: end;
+  gap: 16px;
+}
+.page-settings form > p, .page-settings form > label:has([type=checkbox]) { grid-column: 1 / -1; }
+.page-settings form > label { min-width: 0; }
+.page-settings form > button { justify-self: start; }
+.page-status #monitor-data { display: grid; gap: 18px; min-width: 0; }
+#monitor-data > * { min-width: 0; }
+#monitor-data > details { border-top: 1px solid var(--border); padding-top: 12px; }
+#monitor-data > details > summary { cursor: pointer; color: var(--link); padding: 10px 0; font-size: 17px; font-weight: 600; }
+#monitor-data .status-metrics { overflow-wrap: anywhere; }
+.page-selection .panel { margin-block: 20px; }
+@media(max-width:650px) {
+  .record-line { padding: 16px; gap: 12px; }
+  .record-line .record-name { flex-basis: calc(100% - 76px); }
+  .record-line .actions { width: 100%; }
+  .record-list .cover { width: 42px; }
+  .record-line summary { padding-block: 8px; }
+}
+
+.page-candidate-selection > .text-link { justify-self: start; }
+.page-album-detail .pill + h3 { margin-top: 10px; }
+.page-album-detail .album-heading h1 { margin-block: 4px; }
+.page-album-detail .album-heading p { margin: 0; }

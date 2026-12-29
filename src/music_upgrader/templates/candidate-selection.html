@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block title %}Review selection · Upgrades{% endblock %}
+{% block head %}<script src="/static/candidates.js" defer></script>{% endblock %}
+{% block content %}
+<div class="page-content page-candidate-selection stack">
+  <a class="text-link" href="{{back}}">← Change filters or selection</a>
+  <div>
+    <h1>Review selection</h1>
+    <p>{{selected|length}} selected across filters. Only checked albums below will be submitted.</p>
+  </div>
+  <form method="post" class="panel stack" id="review-selection" action="/candidates/{{scan_id}}/backlog/preview">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    {% for item in selected %}
+    <label><input type="checkbox" name="album_ids" value="{{item.album_id}}" checked {% if item.album_id in review_only %}data-review-only{% endif %}>
+      <strong>{{item.artist}} — {{item.title}}</strong> · {{item.triage_label}}
+      {% if item.album_id in review_only %}<span class="pill neutral">Review only</span>{% endif %}
+    </label>
+    {% endfor %}
+    {% if review_only %}<p class="notice">Albums marked “Review only” can be resolved without a plan.{% if review_only|length < selected|length %} Uncheck them to create a plan for the other albums.{% endif %}</p>{% endif %}
+    <p>{% if review_only|length < selected|length %}A plan can include up to 20 albums. {% endif %}No downloads or imports start here.</p>
+    <div class="actions">
+      {% if review_only|length < selected|length %}<button id="create-selected-plan" class="button-primary" formaction="/candidates/{{scan_id}}/plans">Create plan from selected albums</button>{% endif %}
+      <button {% if review_only %}class="button-primary"{% endif %}>Review selected without a plan</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

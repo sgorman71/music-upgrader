@@ -18,7 +18,12 @@ class ImportUiTests(unittest.TestCase):
         self.auth={'Authorization':'Bearer token'};self.path='/plans/'+f.plan['id'];self.api='/api/v1'+self.path+'/downloads/'+f.job
     def test_quality_and_get_do_not_make_decisions(self):
         page=self.client.get(self.path,headers=self.auth).get_data(as_text=True)
-        for text in ('16-bit','24-bit','44.1 kHz','Accept import','Reject import &amp; delete staged files'):self.assertIn(text,page)
+        for text in ('16-bit','24-bit','44.1 kHz','Accept import','Review rejection and cleanup'):self.assertIn(text,page)
+        self.assertNotIn('Reject import &amp; delete staged files',page)
+        confirm=self.client.get(self.path+'/downloads/'+self.f.job+'/reject-confirmation',headers=self.auth).text
+        self.assertIn('Reject import &amp; delete staged files',confirm)
+        self.assertIn('one.flac',confirm)
+        self.assertNotIn('16-bit-preserved',confirm)
         self.assertIn('/static/plan-actions.js', page)
         self.assertIn('data-import-action', page)
         self.assertIn('data-import-feedback', page)

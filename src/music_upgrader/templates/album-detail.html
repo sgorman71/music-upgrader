@@ -1,0 +1,101 @@
+{% extends 'base.html' %}
+{% from 'art.jinja' import cover %}
+{% block title %}{{item.title or 'Album'}} · Upgrade details{% endblock %}
+{% block content %}
+<div class="page-content page-album-detail stack">
+<div><a href="{{back}}">← {{back_label}}</a></div>
+<div class="album-heading">
+  {{cover(item.album_id)}}
+  <div>
+    <p class="eyebrow">{{item.artist or 'Unknown artist'}}</p>
+    <h1>{{item.title or 'Album #' ~ item.album_id}}</h1>
+    <p class="muted">Saved discovery · {{item.last_checked_at|utc_time if item.last_checked_at else 'No check recorded'}}</p>
+  </div>
+</div>
+{% set diagnostics = item.matching_diagnostics or {} %}
+<section class="panel stack">
+  <div>
+    <p class="eyebrow">Current library → Tidal estimate</p>
+    <h2>{{existing}} → {{target}}</h2>
+    {% if tidal.title %}<p>{{tidal.artist or item.artist}} — {{tidal.title}} {{tidal.version or ''}}</p>{% endif %}
+    <p class="muted">Only downloaded files can confirm an improvement.</p>
+  </div>
+  <div>
+    {% if diagnostics.identity == 'matched' %}<span class="pill">Album identified</span>
+    {% elif diagnostics.identity == 'uncertain' %}<span class="pill warning">Uncertain match</span>
+    {% elif diagnostics.identity == 'not_found' and diagnostics.search_complete %}<span class="pill neutral">No matching edition found</span>{% endif %}
+    {% if item.tidal_request %}
+    <p>Missing from Tidal — requested {{item.tidal_request.requested_at|utc_time}}.</p>
+    {% elif item.state == 'unavailable' %}<p>{{item.unavailable_reason}}</p>
+    {% else %}
+    {% if item.triage_recommendation == 'no_lossless' and diagnostics.identity == 'matched' %}
+      <h3>No lossless upgrade</h3>
+      <p>The matched edition offers lossy audio. Keep your current files.</p>
+    {% else %}
+      <h3>{{item.triage_label or item.state|replace('_',' ')|title}}</h3>
+      {% if item.reason and item.reason != item.triage_label %}<p>{{item.reason}}</p>{% endif %}
+    {% endif %}
+    {% if item.resolution %}<p>Resolved {{item.resolution.created_at|utc_time}}. Scheduled lookups continue.</p>{% endif %}
+    {% endif %}
+    {% if item.held %}<p class="notice warning">Automatic retries paused after repeated failures. Inspect the source before retrying.</p>{% endif %}
+  </div>
+  <div class="actions">
+    {% if item.plan_id %}<a class="button button-primary" href="/plans/{{item.plan_id}}#album-{{item.album_id}}">Open plan</a>
+    {% elif item.error_active and item.state not in ('pending','unavailable','planned') %}
+    <form method="post" action="/candidates/{{scan_id}}/retry">
+      <input type="hidden" name="csrf" value="{{csrf}}">
+      <button name="album_ids" value="{{item.album_id}}">Retry check</button>
+    </form>
+    {% elif can_select %}
+    <form class="actions" method="post" action="/candidates/{{scan_id}}/backlog/preview">
+      <input type="hidden" name="csrf" value="{{csrf}}">
+      <input type="hidden" name="album_ids" value="{{item.album_id}}">
+      {% if can_plan %}<button class="button-primary" formaction="/candidates/{{scan_id}}/plans">Create plan{% if item.triage_bucket != 'ready' %} to compare editions{% endif %}</button>{% endif %}
+      <button {% if not can_plan %}class="button-primary"{% endif %}>Review without a plan</button>
+    </form>
+    {% elif item.triage_bucket == 'resolved' %}
+    <a href="/candidates?scan_id={{scan_id}}&amp;show=resolved">Review resolutions</a>
+    {% else %}<a href="/candidates?scan_id={{scan_id}}&amp;show=all">Browse all results</a>{% endif %}
+  </div>
+  {% if can_plan %}<p class="muted">Creating a plan does not authorize a download or import.</p>{% endif %}
+</section>
+{% if pairs %}
+<section class="panel stack">
+  <h2>{{evidence.matched}} of {{evidence.matched + evidence.missing}} originals aligned</h2>
+  {% if evidence.missing %}<p class="notice warning">{{evidence.missing}} missing or ambiguous originals. {{evidence.extra}} unmatched Tidal tracks.</p>
+  {% elif evidence.extra %}<p>{{evidence.extra}} additional tracks stay with this release.</p>
+  {% elif evidence.alternate %}<p>Track order or disc layout differs.</p>{% endif %}
+  <details {% if evidence.missing or evidence.alternate or item.triage_bucket == 'needs_choice' %}open{% endif %}>
+  <summary>Compare tracks</summary>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Library</th><th>Tidal</th><th>Difference</th></tr></thead>
+    <tbody>
+    {% for l,r in pairs %}
+      <tr>
+      <td>{% if l %}{{l.disc}}.{{l.number}} {{l.title}} {{l.version or ''}} · {{l.duration_ms|duration}}{% else %}{{'Unmatched' if evidence.missing else 'Bonus track'}}{% endif %}</td>
+      <td>{% if r %}{{r.disc}}.{{r.number}} {{r.title}} {{r.version or ''}} · {{r.duration_ms|duration}}{% else %}No unique match{% endif %}</td>
+      <td>{% if l and r and l.duration_ms and r.duration_ms %}{{(r.duration_ms-l.duration_ms)|delta_seconds}}{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  </details>
+</section>
+{% endif %}
+{% if diagnostics %}
+<details class="panel" {% if item.triage_bucket == 'needs_choice' and not pairs %}open{% endif %}>
+  <summary>Matching details</summary>
+  <p>{{diagnostics.search_pages|default(0)}} search pages · {{'Complete' if diagnostics.search_complete else 'Incomplete'}}</p>
+  {% for q in diagnostics.quality_evidence or [] %}
+  <p>{{q.artist}} — {{q.title}} · {{q.catalog_quality or 'Unknown quality'}} · Upgrade potential {{q.upgrade_potential}}</p>
+  {% endfor %}
+  {% for c in diagnostics.candidates or [] %}
+  <p><strong>{{c.artist}} — {{c.title}}</strong> · Tidal #{{c.id}}
+  {% if c.matched is defined %} · {{c.matched}} aligned · {{c.missing}} unmatched · {{c.extra}} additional{% endif %}
+  {% if c.reasons %} · {{c.reasons|join(' · ')}}{% endif %}
+  {% if c.warnings %} · {{c.warnings|join(' · ')}}{% endif %}</p>
+  {% endfor %}
+</details>
+{% endif %}
+</div>
+{% endblock %}

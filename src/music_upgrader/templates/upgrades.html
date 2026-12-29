@@ -1,0 +1,100 @@
+{% extends 'base.html' %}
+{% from 'art.jinja' import cover, icon %}
+{% block title %}Upgrades{% endblock %}
+{% macro related(row) %}
+{% if row.related %}
+<div class="queue-related">
+  {% for other in row.related %}<a href="{{other.href}}">{{other.label}}</a>{% endfor %}
+</div>
+{% endif %}
+{% endmacro %}
+{% block content %}
+<div class="page-content page-upgrades">
+  <div class="page-heading">
+    <div>
+      <h1>Upgrades</h1>
+      {% if queue.total %}
+      <p class="muted">{{'{:,}'.format(queue.total)}} {{'album needs' if queue.total == 1 else 'albums need'}} your attention.</p>
+      {% elif queue.scan_id %}<p class="muted">No decisions are waiting for you.</p>
+      {% else %}<p class="muted">Your library has no saved scan yet.</p>{% endif %}
+    </div>
+    {% if queue.active %}<a class="button" href="/plans">{{queue.active}} in progress {{icon('next')}}</a>{% endif %}
+  </div>
+
+  {% set feature = queue.featured %}
+  {% if feature %}
+  <section class="upgrade-hero{% if feature.tone == 'warning' %} needs-review{% endif %}" aria-labelledby="featured-album">
+    <div class="hero-copy">
+      <div class="eyebrow">{{icon('info' if feature.tone=='warning' else 'check' if feature.state=='verified' else 'album')}}{{feature.label}}</div>
+      <h2 id="featured-album">{{feature.title}}</h2>
+      <p class="hero-artist">{{feature.artist}}</p>
+      {% if feature.existing and feature.target and feature.state in ('verified','candidate','partial') %}
+      <div class="hero-quality">
+        <span><span class="sr-only">Library </span>{{feature.existing}}</span>
+        {{icon('arrow')}}
+        <span><span class="sr-only">{{'Catalog' if feature.state=='candidate' else 'Measured'}} </span>{{feature.target}}</span>
+      </div>
+      {% endif %}
+      <p class="hero-description">{% if feature.state=='candidate' %}Download and verify to check the actual quality.{% else %}{{feature.reason}}{% endif %}</p>
+      <div class="actions">
+        <a class="button-primary" href="{{feature.href}}">{{feature.action}}{{icon('arrow')}}</a>
+        {% if feature.state in ('uncertain','reconcile','verified','partial','held','ready') %}
+        <a class="text-link" href="/plans">All plans</a>
+        {% elif queue.scan_id %}<a class="text-link" href="/candidates?show=all">All results</a>{% endif %}
+      </div>
+      {{related(feature)}}
+    </div>
+    <div class="record-art" aria-hidden="true"><span class="vinyl"></span>{{cover(feature.album_id,feature.artist,feature.title)}}</div>
+  </section>
+  {% elif not queue.total %}
+  <section class="empty-state empty-upgrades">
+    {{icon('check' if queue.scan_id else 'library')}}
+    <h2>{{'You’re caught up' if queue.scan_id else 'Start with your library'}}</h2>
+    <p>{% if queue.waiting %}{{queue.waiting}} albums are waiting on background checks. You can leave this page.{% elif queue.scan_id %}You can still explore albums or review previous decisions.{% else %}Browse by artist to start a plan, or check the connection and discovery schedule.{% endif %}</p>
+    {% if queue.next_check_at %}<p>Next scheduled check · {{queue.next_check_at|utc_time}}</p>{% endif %}
+    <div class="actions">
+      <a class="button-primary" href="{{'/find' if queue.scan_id else '/library'}}">{{'Find an album' if queue.scan_id else 'Browse library'}}</a>
+      <a class="text-link" href="/status">System health</a>
+    </div>
+  </section>
+  {% endif %}
+
+  <div class="queue-heading">
+    <h2>{{'Next up' if feature else 'Your queue'}}{% if queue.rows %} <span class="queue-count">{{'{:,}'.format(queue.total - (1 if feature else 0))}}</span>{% endif %}</h2>
+    <nav class="tabs" aria-label="Upgrade views">
+      <a href="/upgrades" aria-current="page">To review</a>
+      <a href="/candidates?show=all">All albums</a>
+    </nav>
+  </div>
+  {% if queue.rows %}
+  <ul class="queue-list">
+    {% for row in queue.rows %}
+    <li>
+      <a class="queue-row" href="{{row.href}}">
+        <span class="album-heading">
+          {{cover(row.album_id)}}<span class="queue-identity"><strong>{{row.title}}</strong><small>{{row.artist}}</small></span>
+        </span>
+        <span class="queue-status"><span class="pill {{row.tone}}">{{row.label}}</span><small>{{row.reason}}</small></span>
+        <span class="queue-action">{{row.action}}{{icon('next')}}</span>
+      </a>
+      {{related(row)}}
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif feature %}<p class="muted">No other albums need a decision.</p>{% endif %}
+  {% if queue.pages > 1 %}
+  <nav class="queue-pages actions" aria-label="Upgrade pages">
+    {% if queue.page > 1 %}<a class="button" rel="prev" href="/upgrades?page={{queue.page-1}}">Previous</a>{% endif %}
+    <span class="muted">Page {{queue.page}} of {{queue.pages}}</span>
+    {% if queue.page < queue.pages %}<a class="button" rel="next" href="/upgrades?page={{queue.page+1}}">Next {{icon('next')}}</a>{% endif %}
+  </nav>
+  {% endif %}
+  <div class="queue-more actions">
+    <a href="/candidates">Browse candidates</a>
+    {% if queue.recommendations %}<a href="/candidates?show=backlog">{{'{:,}'.format(queue.recommendations)}} for bulk review</a>{% endif %}
+    {% if queue.waiting %}<a href="/candidates?show=waiting">{{'{:,}'.format(queue.waiting)}} waiting</a>{% endif %}
+    {% if queue.resolved %}<a href="/candidates?show=resolved">{{'{:,}'.format(queue.resolved)}} resolved</a>{% endif %}
+  </div>
+  <p class="queue-help muted">{{icon('info')}}Catalog quality is an estimate. Downloads and imports each need your approval.</p>
+</div>
+{% endblock %}

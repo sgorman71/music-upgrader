@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <div class="page-content page-library">
-<div class="page-heading"><h2>Library</h2>
+<div class="page-heading"><h1>Library</h1>
 {% if available and not draft and not edit_plan %}<form method="post" action="/selection"><input type="hidden" name="csrf" value="{{csrf}}"><button class="button-primary">New plan</button></form>{% endif %}</div>
 {% if edit_plan %}<p>Editing {{edit_plan.title}} · <a href="/plans/{{edit_plan.id}}/edit">Return to plan</a></p>{% endif %}
 {% if not available %}
@@ -25,7 +25,7 @@
 <li>
 <a {% if artist.id == artist_id %}aria-current="page"{% endif %} href="/library?artist_id={{artist.id}}&draft_id={{draft.id if draft else ''}}&plan_id={{edit_plan.id if edit_plan else ''}}">{{artist.name}}</a>
 </li>
-{% endfor %}
+{% else %}<li>No artists found.</li>{% endfor %}
 </ul>
 </section><section class="picker-albums" aria-label="Albums"><h3>2. Select albums</h3><p>Check albums, then add them before choosing another artist.</p>
 {% if not artist_id %}<p>Choose an artist to see their albums.</p>{% endif %}
@@ -68,7 +68,7 @@
 </section><aside class="picker-selection"><h3>3. Review selection</h3>
 {% set selected = edit_plan.albums if edit_plan else (draft.selection if draft else []) %}
 <p>{{selected|length}} albums in plan</p><ul>{% for album in selected %}<li>{{album.artist}} — {{album.title}}</li>{% endfor %}</ul>
-{% if draft %}<a href="/selection/{{draft.id}}">Review and create plan</a>{% elif edit_plan %}<a href="/plans/{{edit_plan.id}}/edit">Review plan</a>{% else %}<p>Choose New plan to begin selecting albums.</p>{% endif %}
+{% if draft %}<a href="/selection/{{draft.id}}">Review and create plan</a>{% elif edit_plan %}<a href="/plans/{{edit_plan.id}}/edit">Review plan</a>{% else %}<p>Select albums from one or more artists to build a plan.</p>{% endif %}
 </aside></div>
 {% endif %}
 </div>

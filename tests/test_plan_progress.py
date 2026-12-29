@@ -68,10 +68,11 @@ class PlanProgressTests(unittest.TestCase):
         status = self.acquisition.status(self.plan['id'])
         self.assertEqual(status['summary'], {'total': 3, 'verified': 2, 'ready': 1, 'matching': 0, 'needs_choice': 0, 'no_upgrade': 0})
         page = self.client.get(self.path, headers=self.auth).text
-        self.assertIn('2 of 3 verified · 1 ready', page)
+        self.assertIn('2 of 3 downloaded · 2 passed album checks', page)
         self.assertIn('data-album-id="3"', page)
         self.assertIn('Not started', page)
-        self.assertIn('Awaiting import decision', page)
+        self.assertIn('Passed checks · review unavailable', page)
+        self.assertIn('1 ready to download', page)
         self.assertIn('Start remaining 1 album', page)
         self.acquisition.start(self.plan['id'], 'remaining-only')
         with self.service.connect() as db:

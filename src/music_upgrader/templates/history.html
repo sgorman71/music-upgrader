@@ -1,11 +1,29 @@
 {% extends 'base.html' %}
+{% from 'art.jinja' import cover %}
 {% block content %}
 <div class="page-content page-history">
-<h2>History</h2>
-<p>Completed outcomes and archived work. Deleting a row removes it from this view while retaining operational evidence.</p>
-<div class="table-scroll"><table><thead><tr><th>Album</th><th>Date</th><th>Verification</th><th>Outcome</th><th>Notes</th><th>Actions</th></tr></thead><tbody>
-{% for attempt in attempts|default([]) %}<tr><td><a href="/plans/{{attempt.run_id}}">{{attempt.artist}} — {{attempt.title}}</a></td><td>{{attempt.occurred_at|utc_time}}</td><td>{{attempt.verification|default('—',true)|replace('_',' ')}}</td><td>{{attempt.outcome}}</td><td>{{attempt.reason or ''}}</td><td><form method="post" action="/history/{{attempt.history_id|urlencode}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><button>Delete history row</button></form></td></tr>
-{% else %}<tr><td colspan="6">No completed history yet.</td></tr>{% endfor %}
-</tbody></table></div>
+  <div class="page-heading"><h1>History</h1><a href="/plans">Active plans</a></div>
+  <p class="muted">Completed decisions and archived work. Hiding a row keeps its verification record.</p>
+  <div class="record-list">
+  {% for attempt in attempts|default([]) %}
+    <article class="record-line">
+      {{cover(attempt.album_id|default(0))}}
+      <div class="record-name"><a href="/plans/{{attempt.run_id}}">{{attempt.artist}} — {{attempt.title}}</a>
+        <span>{{attempt.occurred_at|utc_time}}</span>
+      </div>
+      <span class="pill {{'warning' if attempt.outcome in ['Rejected','Failed'] else 'neutral' if attempt.outcome!='Imported'}}">{{attempt.outcome}}</span>
+      <details><summary>Details</summary>
+        <p>Verification · {{attempt.verification|default('No report',true)|replace('_',' ')}}</p>
+        {% if attempt.reason %}<p>{{attempt.reason}}</p>{% endif %}
+        <form method="post" action="/history/{{attempt.history_id|urlencode}}/delete">
+          <input type="hidden" name="csrf" value="{{csrf}}">
+          <button>Hide from history</button>
+        </form>
+      </details>
+    </article>
+  {% else %}
+    <div class="empty-state">No completed history yet. <a href="/upgrades">See upgrades</a></div>
+  {% endfor %}
+  </div>
 </div>
 {% endblock %}

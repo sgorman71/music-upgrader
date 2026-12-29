@@ -25,5 +25,9 @@ class DesignWorkflowTests(unittest.TestCase):
             self.assertIn('Edition selected — review blocked readiness', response.text)
             self.assertIn('Confirm the same edition or choose another release.', response.text)
             self.assertNotIn('Matching…', response.text)
-            self.assertIn('name="csrf"', response.text)
+            self.assertNotIn('/downloads/start', response.text)
+            review = '/plans/' + plan['id'] + '/albums/1/editions/11'
+            self.assertIn(review, response.text)
+            comparison = client.get(review, headers={'Authorization': 'Bearer token'})
+            self.assertIn('name="csrf"', comparison.text)
             self.assertIn('/static/plan-actions.js', response.text)

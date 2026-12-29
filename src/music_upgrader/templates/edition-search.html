@@ -1,19 +1,21 @@
 {% extends 'base.html' %}
+{% block title %}Choose Tidal edition{% endblock %}
 {% block content %}
-<div class="page-content page-edition-search">
-<h2>Choose Tidal edition</h2>
+<div class="page-content page-edition-search stack">
+<a href="/plans/{{plan.id}}#album-{{album_id}}">Back to plan</a>
+<h1>Choose Tidal edition</h1>
 <p><a class="plan-action" href="/plans/{{plan.id}}/albums/{{album_id}}/tidal-request">No match found? Request a Tidal add</a></p>
 {% set previous = previous_attempts.get(album_id) if previous_attempts is defined else none %}
 {% if previous %}<p>Previous attempt: {{previous.attempted_at|utc_time}} · {{previous.decision|default(previous.report_outcome,true)|default(previous.job_state,true)|replace('_',' ')}} · <a href="/plans/{{previous.run_id}}">View previous result</a></p>{% endif %}
-<form>
+<form class="panel actions">
 <label>Search Tidal <input name="query" value="{{results.query}}" required>
 </label>
-<button>Search</button>
+<button class="button-primary">Search</button>
 <button name="refresh" value="true">Refresh source</button>
 </form>
 <p>Observed: {{results.observed_at|utc_time}} · Catalog country: {{results.country}} · Catalog labels are not delivered-file measurements.</p>
 <div class="table-scroll"><table><thead><tr><th>Edition</th><th>Released</th><th>Tracks / discs</th><th>Catalog quality</th><th>Action</th></tr></thead><tbody>
-{% for item in results['items'] %}<tr><td><strong>{{item.artist}} — {{item.title}}</strong>{% if item.version %}<br>{{item.version}}{% endif %}</td><td>{{item.release_date}}</td><td>{{item.track_count}} / {{item.disc_count}}</td><td>{% if item.catalog_quality in ['HIGH','LOW'] %}Lossless unavailable for this edition{% elif item.catalog_quality not in ['LOSSLESS','HI_RES_LOSSLESS'] %}Lossless availability unknown{% else %}{{item.catalog_quality}}{% endif %}<br>{{item.audio_modes|join(', ')}}</td><td><a href="/plans/{{plan.id}}/albums/{{album_id}}/editions/{{item.id}}">Compare</a></td></tr>
+{% for item in results['items'] %}<tr><td><strong>{{item.artist}} — {{item.title}}</strong>{% if item.version %}<br>{{item.version}}{% endif %}</td><td>{{item.release_date}}</td><td>{{item.track_count}} / {{item.disc_count}}</td><td>{% if item.catalog_quality in ['HIGH','LOW'] %}Lossless unavailable for this edition{% elif item.catalog_quality not in ['LOSSLESS','HI_RES_LOSSLESS'] %}Lossless availability unknown{% else %}{{item.catalog_quality}}{% endif %}<br>{{item.audio_modes|join(', ')}}</td><td><a href="/plans/{{plan.id}}/albums/{{album_id}}/editions/{{item.id}}?query={{results.query|urlencode}}&amp;offset={{results.offset}}">Compare</a></td></tr>
 {% else %}<tr><td colspan="5">No editions found. Refine the search.</td></tr>{% endfor %}
 </tbody></table></div>
 {% if results.offset > 0 %}

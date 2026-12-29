@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Reject import · {{ library.title }}{% endblock %}
+{% block head %}<script src="/static/plan-actions.js" defer></script>{% endblock %}
+{% block content %}
+<div class="page-content page-reject-confirmation stack">
+  {% set back = '/plans/' ~ plan_id ~ '#job-' ~ job_id %}
+  <a href="{{ back }}">Back to plan</a>
+  <h1>Reject this import?</h1>
+  <section class="panel stack">
+    <h2>{{ library.artist }} — {{ library.title }}</h2>
+    <p class="notice danger">This records a rejection and deletes only matching staged files from this attempt. Your existing library files and earlier preserved copies stay in place.</p>
+    <h3>Staged files affected ({{ entries|length }})</h3>
+    <ul>{% for entry in entries %}<li>{{ entry.path }}</li>{% else %}<li>No staged audio files.</li>{% endfor %}</ul>
+    <form class="stack" method="post" action="/plans/{{plan_id}}/downloads/{{job_id}}/reject-confirmation" data-import-action data-reject>
+      <input type="hidden" name="csrf" value="{{csrf}}">
+      <label>Reason (optional) <input name="reason" maxlength="500"></label>
+      <label><input type="checkbox" required name="confirm_rejection" value="{{selection}}"> I want to reject {{ library.title }} and remove the listed staged files.</label>
+      <div class="actions"><a class="button" href="{{ back }}">Cancel</a><button class="button-danger">Reject import &amp; delete staged files</button></div>
+      <p data-import-feedback role="status" aria-live="polite"></p>
+    </form>
+  </section>
+</div>
+{% endblock %}

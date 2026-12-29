@@ -11,5 +11,20 @@ class DesignAssetTests(unittest.TestCase):
   shell=(root/'templates/base.html').read_text()
   for token in ('rel="icon"','Skip to content','aria-label="Main navigation"','aria-current="page"','id="main-content"'):
    self.assertIn(token,shell)
-  for template in (root/'templates').glob('*.html'):
-   if template.name!='base.html':self.assertIn('class="page-content page-',template.read_text())
+  templates = {path.name: path.read_text() for path in (root/'templates').glob('*.html')}
+  partials = {'attempt.html': 'plan.html', 'track-measurements.html': 'attempt.html'}
+  for name, source in templates.items():
+   with self.subTest(template=name):
+    if name in partials:
+     self.assertIn(f"include '{name}'", templates[partials[name]])
+    elif name != 'base.html':
+     self.assertIn("extends 'base.html'", source)
+     self.assertIn('class="page-content page-', source)
+
+ def test_every_portal_file_is_in_the_container_allowlist(self):
+  repo = Path(__file__).resolve().parents[1]
+  rules = (repo / '.dockerignore').read_text().splitlines()
+  for folder in ('templates', 'static'):
+   for path in (repo / 'src/music_upgrader' / folder).iterdir():
+    if path.suffix in ('.css', '.js', '.html', '.jinja', '.svg'):
+     self.assertIn('!' + path.relative_to(repo).as_posix(), rules)

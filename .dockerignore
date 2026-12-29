@@ -10,6 +10,14 @@ src/music_upgrader/**
 !src/music_upgrader/*.py
 !src/music_upgrader/templates/
 src/music_upgrader/templates/**
+!src/music_upgrader/templates/art.jinja
+!src/music_upgrader/templates/upgrades.html
+!src/music_upgrader/templates/album-detail.html
+!src/music_upgrader/templates/candidate-selection.html
+!src/music_upgrader/templates/find.html
+!src/music_upgrader/templates/attempt.html
+!src/music_upgrader/templates/reject-confirmation.html
+!src/music_upgrader/templates/track-measurements.html
 !src/music_upgrader/templates/base.html
 !src/music_upgrader/templates/login.html
 !src/music_upgrader/templates/password.html
@@ -31,6 +39,9 @@ src/music_upgrader/templates/**
 !src/music_upgrader/templates/history.html
 !src/music_upgrader/static/
 src/music_upgrader/static/**
+!src/music_upgrader/static/secondary.css
+!src/music_upgrader/static/shell.js
+!src/music_upgrader/static/status.js
 !src/music_upgrader/static/app.css
 !src/music_upgrader/static/theme.js
 !src/music_upgrader/static/candidates.js

@@ -28,7 +28,7 @@ class SettingsUiTests(unittest.TestCase):
     def test_page_and_key_redaction(self):
         page = self.client.get('/settings')
         self.assertEqual(page.status_code,200)
-        self.assertEqual(page.text.count('<h2>Settings</h2>'),1)
+        self.assertEqual(page.text.count('<h1>Settings</h1>'),1)
         self.assertNotIn('>Settings</h3>',page.text)
         for text in ('Tidal Discovery','Configuration','Accounts','Stay logged in for','30 days','Test Lidarr connection','Test Tidarr connection'):
             self.assertIn(text,page.text)

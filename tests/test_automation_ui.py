@@ -80,8 +80,8 @@ class AutomationUiTests(unittest.TestCase):
         self.assertIn('16-bit', html)
         self.assertIn('Select albums', html)
         self.assertIn('name="add_ids"', html)
-        self.assertIn('<table', self.client.get('/plans', headers=self.auth).text)
-        self.assertIn('<table', self.client.get('/history', headers=self.auth).text)
+        self.assertIn('class="record-list"', self.client.get('/plans', headers=self.auth).text)
+        self.assertIn('class="record-list"', self.client.get('/history', headers=self.auth).text)
 
     def test_track_version_difference_requires_intervention(self):
         original = self.metadata.tidal_snapshot

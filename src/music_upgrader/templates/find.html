@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% from 'art.jinja' import cover %}
+{% block content %}
+<div class="page-content page-find">
+  <div class="page-heading">
+    <h1>Find an album</h1>
+    <a class="button" href="/library">Browse Lidarr</a>
+  </div>
+  <form role="search" class="actions" method="get">
+    <input type="search" aria-label="Album or artist" id="album-search" name="q" placeholder="Album or artist" maxlength="200" value="{{query}}" autofocus>
+    <button class="button-primary">Search</button>
+    {% if query %}<a href="/find">Clear</a>{% endif %}
+  </form>
+  <p class="muted">{{total}} {{'album' if total == 1 else 'albums'}} in saved library results. Search uses local data only.</p>
+  <div class="record-list">
+    {% for a in albums %}
+    <article class="record-line">
+      {{cover(a.album_id)}}
+      <div class="record-name"><strong>{{a.title}}</strong><span>{{a.artist}}{% if a.released %} · {{a.released[:4]}}{% endif %}</span></div>
+      <div class="actions">
+        {% if a.scan_id %}<a href="/candidates/{{a.scan_id}}/albums/{{a.album_id}}?from=find&amp;q={{query|urlencode}}&amp;page={{number}}">View result</a>{% endif %}
+        <a href="{{url_for('library_page', artist_id=a.artist_id, album_query=a.title, show_missing='true')}}">Select in library</a>
+      </div>
+    </article>
+    {% else %}
+    <div class="empty-state">{{'No saved matches. Try a shorter search.' if query else 'No saved library inventory yet.'}} <a href="/library">Browse by artist</a></div>
+    {% endfor %}
+  </div>
+  {% if total > 25 %}<nav aria-label="Album pages" class="actions">
+    {% if number > 1 %}<a href="{{url_for('find_album',q=query,page=number-1)}}">Previous</a>{% endif %}
+    <span>Page {{number}} of {{(total+24)//25}}</span>
+    {% if number*25 < total %}<a href="{{url_for('find_album',q=query,page=number+1)}}">Next</a>{% endif %}
+  </nav>{% endif %}
+</div>
+{% endblock %}

@@ -20,9 +20,14 @@ class ContrastTests(unittest.TestCase):
         self.assertEqual(len(themes), 2)
         for theme in themes:
             colors = dict(re.findall(r'--([a-z-]+):\s*(#[0-9a-fA-F]+)', theme))
-            for foreground in ('text', 'link', 'alert'):
-                for background in ('background', 'surface'):
-                    values = sorted((luminance(colors[foreground]), luminance(colors[background])))
-                    contrast = (values[1] + .05) / (values[0] + .05)
-                    with self.subTest(foreground=foreground, background=background, colors=colors):
-                        self.assertGreaterEqual(contrast, 4.5)
+            pairs = [(foreground, background)
+                     for foreground in ('text', 'link', 'alert', 'muted')
+                     for background in ('background', 'surface')]
+            pairs.extend([('on-primary', 'primary'), ('on-primary', 'primary-hover'),
+                          ('success', 'success-bg'), ('warning', 'warning-bg'),
+                          ('info', 'info-bg'), ('alert', 'danger-bg')])
+            for foreground, background in pairs:
+                values = sorted((luminance(colors[foreground]), luminance(colors[background])))
+                contrast = (values[1] + .05) / (values[0] + .05)
+                with self.subTest(foreground=foreground, background=background, colors=colors):
+                    self.assertGreaterEqual(contrast, 4.5)

@@ -1,0 +1,15 @@
+<details><summary>Track-by-track comparison</summary><div class="table-scroll"><table><caption>Existing library at this attempt versus measured download</caption>
+<thead><tr><th>Track</th><th>Existing library</th><th>Downloaded files</th><th>Decode</th><th>Fallback</th><th>Result</th></tr></thead>
+<tbody>
+{% for track in report.tracks|default([]) %}
+{% set delivered = track.delivered|default({}) %}
+<tr>
+<td>{{track.disc|default('?')}} / {{track.number|default(loop.index)}} · {{track.title|default('Track title unavailable',true)}}</td>
+{% set existing = track.baseline|default(track.existing|default({})) %}<td>{% if track.bonus %}Bonus track · no existing file{% else %}{{existing.codec|default('Unknown',true)}} · {% if existing.codec|default('')|lower in ['mp3','aac'] %}Lossy (bit depth not applicable){% else %}{{existing.bits|default('Unknown',true)}} bit{% endif %} · {{existing.sample_rate_hz|default('Unknown',true)}} Hz · {{existing.channels|default('Unknown',true)}} channels{% endif %}</td>
+<td>{{delivered.codec|default('Unknown',true)}} · {{delivered.bits|default('Unknown',true)}} bit · {{delivered.sample_rate_hz|default('Unknown',true)}} Hz · {{delivered.channels|default('Unknown',true)}} channels</td>
+<td>{{delivered.decode_status|default('Unknown',true)|replace('_',' ')}}</td>
+<td>{{track.fallback|default(delivered.fallback|default('Unknown',true),true)|replace('_',' ')}}</td>
+<td>{{track.outcome|default('review_required')|replace('_',' ')}}{% for reason in track.reasons|default([]) %}<p>{{reason|replace('_',' ')}}</p>{% endfor %}</td>
+</tr>
+{% endfor %}
+</tbody></table></div></details>

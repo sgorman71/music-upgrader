@@ -1,0 +1,104 @@
+{% set report = job.report %}
+{% set decision = job.decision %}
+{% set action_url = batch ~ '/' ~ job.id %}
+{% set alternate = report.alignment and report.alignment.alternate %}
+<p>Verification: <strong>{{report.outcome|default('pending',true)|replace('_',' ')}}</strong>
+  {% if report.track_choices %}
+    {% set verified = report.tracks|default([])|selectattr('outcome','equalto','eligible')|list|length %}
+    {% if report.outcome == 'eligible' %}{% set verified = report.tracks|default([])|length %}{% endif %}
+    · {{verified}} of {{report.track_choices|length}} expected tracks verified
+  {% endif %}
+</p>
+{% if job.retry_of %}<p>Retry of missing tracks. Previously staged files are retained.</p>{% endif %}
+{% if alternate %}
+  <p class="notice">Complete release required · {{report.alignment.extra}} bonus tracks. All {{report.track_choices|length}} tracks must pass verification together.</p>
+{% endif %}
+{% if report.tracks %}
+  <div class="quality-comparison">
+    <section><h4>Existing library · Lidarr reported</h4><p><strong>{{job.existing_quality}}</strong></p></section>
+    <section><h4>Downloaded files · measured</h4><p><strong>{{job.downloaded_quality}}</strong></p></section>
+  </div>
+{% endif %}
+{% if report.missing_tracks %}
+  <p class="notice warning"><strong>Missing tracks:</strong> {% for track in report.missing_tracks %}{{track.disc}} / {{track.number}} — {{track.title}}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+{% endif %}
+{% for reason in report.reasons|default([]) %}<p>{{reason|replace('_',' ')}}</p>{% endfor %}
+{% if report.track_choices %}
+  <details {% if report.missing_tracks or report.outcome != 'eligible' %}open{% endif %}>
+    <summary>All expected tracks ({{report.track_choices|length}})</summary>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Track</th><th>Status</th></tr></thead>
+      <tbody>{% for track in report.track_choices %}
+        <tr><td>{{track.disc}} / {{track.number}} · {{track.title}}</td><td>{{track.state|title}}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+{% endif %}
+{% include 'track-measurements.html' %}
+<p class="muted">Requested quality · {{report.requested_quality|default('MAX')}} stereo · Catalog quality · {{report.catalog_quality|default('Unknown',true)}}
+  {% if report.staged_evidence %} · Staged files: {{report.staged_evidence}}{% endif %}
+</p>
+{% if decision %}
+  <div>
+    <p>{% if decision.partial %}Partial upgrade · {% endif %}Decision: {{decision.decision|replace('_',' ')}} · {{decision.decided_at|utc_time}}</p>
+    <p>Import: {{decision.state|default(decision.import_state)|default('pending')|replace('_',' ')}} · Cleanup: {{decision.cleanup_state|default('kept')|replace('_',' ')}}</p>
+    {% if decision.reason %}<p>{{decision.reason}}</p>{% endif %}
+    {% if decision.state == 'unknown' %}<p class="notice warning">The import result is uncertain. Check Lidarr before taking further action. Do not submit another import.</p>{% endif %}
+  </div>
+  {% if decision.cleanup and decision.cleanup.remaining %}
+    {% if decision.cleanup.next_retry_at %}<p>Cleanup will retry automatically (up to three attempts).</p>{% endif %}
+    <details><summary>Remaining staged files</summary><div class="table-scroll">
+      <table><thead><tr><th>File</th><th>Reason</th></tr></thead><tbody>
+        {% for item in decision.cleanup.remaining %}<tr><td>{{item.path or 'Album'}}</td><td>{{item.reason}}</td></tr>{% endfor %}
+      </tbody></table>
+    </div></details>
+  {% endif %}
+  {% if decision.cleanup_state == 'needs_attention' or (decision.cleanup_state == 'pending' and decision.state in ['rejected','imported']) %}
+    <form method="post" action="{{action_url}}/cleanup" data-once>
+      <input type="hidden" name="csrf" value="{{csrf}}"><button {% if not job.imports_available %}disabled{% endif %}>Retry cleanup</button>
+    </form>
+  {% endif %}
+{% elif report.artifact_id %}
+  {% if report.kept_at %}<p role="status">Staged files kept. You can import verified upgrades or retry missing tracks later.</p>{% endif %}
+  {% if not job.imports_available %}<p>Import actions are not configured.</p>
+  {% elif job.actions_blocked %}<p>Wait for the active download or import to finish.</p>
+  {% elif report.staged_evidence in ('changed','unavailable') %}
+    <p class="notice warning">Staged evidence changed or is unavailable. Review the files before importing.</p>
+  {% endif %}
+  {% if job.scope %}
+    {% set partial = job.scope == 'partial' %}
+    {% if partial %}
+      <p>{{report.importable_count}} verified upgrades out of {{report.track_choices|length}} expected tracks. Missing or failed tracks keep their existing library files.</p>
+    {% elif alternate %}
+      <p>Review the target Lidarr release and all additional tracks before accepting the full album.</p>
+    {% else %}
+      <p>Lidarr will replace the matched library tracks. Staged files stay until import is verified.</p>
+    {% endif %}
+    <div class="actions">
+      <a class="button-primary" href="{{action_url}}/{{'review-partial' if partial else 'review'}}">{{'Review verified track mapping' if partial else 'Review track mapping'}}</a>
+      {% if not alternate %}
+        <form method="post" action="{{action_url}}/{{'accept-partial' if partial else 'accept'}}" data-import-action>
+          <input type="hidden" name="csrf" value="{{csrf}}">
+          <button>{% if partial %}Import {{report.importable_count}} verified {{'upgrade' if report.importable_count == 1 else 'upgrades'}}{% else %}Accept import{% endif %}</button>
+          <span data-import-feedback role="status" aria-live="polite"></span>
+        </form>
+      {% endif %}
+    </div>
+  {% endif %}
+  {% if job.imports_available %}
+    <div class="actions">
+      <form method="post" action="{{action_url}}/keep" data-once>
+        <input type="hidden" name="csrf" value="{{csrf}}">
+        <button {% if job.actions_blocked %}disabled{% endif %}>Keep staged files for later</button>
+      </form>
+      {% if not job.actions_blocked %}<a class="text-link" href="{{action_url}}/reject-confirmation">Review rejection and cleanup</a>{% endif %}
+    </div>
+  {% endif %}
+{% endif %}
+{% if report.missing_tracks and not alternate and (not decision or decision.decision != 'rejected') %}
+  <form method="post" action="{{action_url}}/retry-missing" data-once>
+    <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="idempotency_key" value="{{job.retry_key}}">
+    <button {% if job.actions_blocked or not job.retry_supported %}disabled{% endif %}>Retry missing tracks</button>
+    <p class="muted">Requests only missing tracks from this edition. Existing staged files are kept. Unavailable tracks may still fail.</p>
+  </form>
+{% endif %}

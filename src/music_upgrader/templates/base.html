@@ -1,35 +1,77 @@
+{% from 'art.jinja' import brand, icon %}
+{% set login_page = request.path == '/login' %}
+{% set nav_page = 'watch' if request.path == '/plans' and request.args.get('watch') else
+                  'plans' if request.path.startswith(('/plans','/selection')) else
+                  'history' if request.path == '/history' else
+                  'health' if request.path == '/status' else
+                  'settings' if request.path.startswith(('/settings','/account')) else
+                  'library' if request.path == '/library' else
+                  'search' if request.path == '/find' else 'upgrades' %}
+{% set titles = {'upgrades':'Upgrades', 'plans':'Plans', 'history':'History', 'health':'System health',
+                 'settings':'Settings', 'library':'Browse library', 'search':'Find an album', 'watch':'Watchlist'} %}
+{% macro nav_item(key, link) -%}
+<a href="{{link}}"{% if key == nav_page %} aria-current="page"{% endif %}>{{icon(key)}}{{titles[key]}}{% if key=='upgrades' and queue is defined and queue.total %}<span class="nav-count">{{queue.total}}</span>{% endif %}</a>
+{%- endmacro %}
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Music upgrader</title>
-{% block head %}{% endblock %}
+<title>{% block title %}{{'Sign in' if login_page else 'Change password' if request.path == '/account/password' else titles[nav_page]}}{% endblock %} · Music Upgrader</title>
 <script src="/static/theme.js"></script>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/secondary.css">
+<script src="/static/shell.js" defer></script>
+{% block head %}{% endblock %}
 </head>
-<body>
+<body{% if login_page %} class="login-layout"{% endif %}>
 <a class="skip-link" href="#main-content">Skip to content</a>
 <header class="app-header">
-<div class="brand-row"><a class="brand" href="/library"><img src="/static/logo.svg" alt="" width="40" height="40"><span>Music upgrader<small>Library upgrade coordinator</small></span></a><div class="header-tools"><div class="theme-control">
-
-<label for="theme-choice">Appearance</label>
-<select id="theme-choice" aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>{% block header_status %}{% endblock %}</div></div>
-{% if request.path != "/login" %}<nav aria-label="Main navigation">
-{% for path,label in [('/status','Status'),('/candidates','Candidates'),('/plans','Plans'),('/history','History'),('/library','Library'),('/settings','Settings')] %}
-<a href="{{path}}" {% if request.path.startswith(path) or (path == '/plans' and request.path.startswith('/selection')) or (path == '/settings' and request.path.startswith('/account')) %}aria-current="page"{% endif %}>{{label}}</a>
-{% endfor %}
-</nav>{% endif %}
-
-</header>
-<main id="main-content">
-{% if error %}
-<p role="alert">{{error}}</p>
-<a href="/plans">Return to plans</a>
+{% if not login_page %}
+<div id="navigation" class="sidebar">
+  <div class="sidebar-brand">{{brand()}}<button type="button" class="mobile-control" id="menu-close" aria-label="Close navigation">{{icon('close')}}</button></div>
+  <nav aria-label="Main navigation">
+    {{nav_item('upgrades','/upgrades')}}
+    {{nav_item('plans','/plans')}}
+    {{nav_item('history','/history')}}
+    <span class="nav-label">Library</span>
+    {{nav_item('search','/find')}}
+    {{nav_item('library','/library')}}
+    {{nav_item('watch','/plans?watch=all')}}
+    <span class="nav-gap"></span>
+    {{nav_item('health','/status')}}
+    {{nav_item('settings','/settings')}}
+  </nav>
+  {% if csrf %}<form action="/logout" method="post" class="sign-out">
+    <input type="hidden" name="csrf" value="{{csrf}}"><button>{{icon('logout')}}Sign out</button>
+  </form>{% endif %}
+</div>
+<div class="menu-shade" hidden></div>
 {% endif %}
-{% block content %}
-{% endblock %}
+<div class="topbar">
+  <div class="topbar-inner">
+    {% if login_page %}{{brand()}}{% else %}
+    <button type="button" class="mobile-control" id="menu-open" aria-expanded="false" aria-controls="navigation" aria-label="Open navigation">{{icon('menu')}}</button>
+    <div class="mobile-brand">{{brand()}}</div>
+    <a href="/find" class="search-link" aria-label="Find an album or artist">{{icon('search')}}<span>Find an album or artist</span><kbd aria-hidden="true">⌘ K</kbd></a>
+    {% endif %}
+    {% block header_status %}{% endblock %}
+    <div class="theme-control">
+      <label for="theme-choice">Appearance</label>
+      <select id="theme-choice" aria-label="Appearance">
+        <option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option>
+      </select>
+    </div>
+  </div>
+</div>
+</header>
+<main id="main-content" tabindex="-1">
+{% if error %}
+<div class="notice danger" role="alert">{{error}}</div>
+<a class="button" href="/plans">Return to plans</a>
+{% endif %}
+{% block content %}{% if error %}<h1>Unable to complete this action</h1>{% endif %}{% endblock %}
 </main>
 </body>
 </html>

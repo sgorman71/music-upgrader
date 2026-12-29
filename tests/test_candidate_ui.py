@@ -12,8 +12,8 @@ class CandidateTemplateTests(unittest.TestCase):
         with app.test_request_context():
             html=render_template('candidates.html',csrf='fixture',scan={'id':'scan','state':'complete','completed':1,'total':1,'items':[item]})
         self.assertIn('name="album_ids" value="7"',html)
-        self.assertIn('/candidates/scan/plans',html)
-        self.assertLess(html.index('Create plan from selected albums'),html.index('<table'))
+        self.assertIn('/candidates/scan/selection',html)
+        self.assertLess(html.index('Review selection'),html.index('<table'))
         self.assertNotIn('View processing status',html)
         self.assertNotIn('Queue Tidal recheck',html)
         self.assertIn('&lt;artist&gt;',html)

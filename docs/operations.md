@@ -20,6 +20,10 @@ Expect `ok` and schema `17` for this source version. Startup must retain catalog
 
 Keep the previous image, manifest and matching pre-upgrade state. Stop the coordinator and restore these together. Never open a newer-schema database with an older image. Restoring older protected state can also restore its older password and connection settings.
 
+## Portal checks after an approved update
+
+Check the Upgrades queue, saved search, active plans, watchlist, History and System health with an existing session. Compare decision and review counts with saved records. The browser theme defaults to Dark unless a preference exists. Do not start a catalog check, download or import to test navigation. A complete transfer alone does not mean the audio passed verification.
+
 ## Maintenance
 
 - Keep requirements.lock aligned with pyproject.toml and preserve dependency hashes and Docker build pins. Run `scripts/check.sh`, `python3 scripts/check-docs.py` and both README smoke checks. No separate linter/typechecker is configured.

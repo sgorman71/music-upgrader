@@ -1,20 +1,52 @@
 {% extends 'base.html' %}
 {% block content %}
 <div class="page-content page-plans">
-<h2>Plans</h2>
-{% set pending_view = request.args.get('tidal_requests') == 'pending' %}
-<nav aria-label="Plan views"><a href="/plans" {% if not pending_view %}aria-current="page"{% endif %}>Active</a> · <a href="/plans?tidal_requests=pending" {% if pending_view %}aria-current="page"{% endif %}>Pending Tidal Requests</a> · <a href="/plans?watch=all">Tidal Request Watchlist</a></nav>
-<h3>{{'Pending Tidal Requests' if pending_view else 'Active'}}</h3>
-
-{% set unfinished = drafts|rejectattr('created_run_id')|rejectattr('abandoned_at')|list %}
-{% if unfinished and not pending_view %}<h3>Unfinished selections</h3><div class="table-scroll"><table><thead><tr><th>Selection</th><th>Albums</th><th>Actions</th></tr></thead><tbody>
-{% for draft in unfinished %}<tr><td>Unfinished selection</td><td>{{draft.selection|length}}</td><td><div class="plan-row-actions"><a class="plan-action" href="/selection/{{draft.id}}">Resume selection</a><form method="post" action="/selection/{{draft.id}}/abandon"><input type="hidden" name="csrf" value="{{csrf}}"><button class="plan-action">Abandon selection</button></form></div></td></tr>{% endfor %}
-</tbody></table></div>{% endif %}
-<div class="table-scroll"><table><thead><tr><th>Plan</th><th>Status</th><th>Albums</th><th>Dates</th><th>Actions</th></tr></thead><tbody>
-{% for plan in plans if plan.lifecycle|default('active') == 'active' and ((pending_view and plan.pending_tidal_requests) or (not pending_view and (not plan.pending_tidal_requests or plan.albums|default([])|length > plan.pending_tidal_requests))) %}
-<tr><td><a href="/plans/{{plan.id}}">{{plan.title}}</a></td><td>{{plan.display_state|default(plan.lifecycle)|replace('_',' ')|title}}</td><td>{% if plan.pending_tidal_requests %}{{plan.pending_tidal_requests}} pending Tidal requests<br>{% endif %}{{plan.confirmed_count}} confirmed<br>{{plan.review_required_count}} for review<br>{{plan.remaining_count}} awaiting review</td><td>Created {{plan.created_at|utc_time}}{% if plan.latest_attempt_at %}<br>Last attempt {{plan.latest_attempt_at|utc_time}}{% endif %}</td><td><div class="plan-row-actions"><a class="plan-action" href="/plans/{{plan.id}}">Open plan</a>
-{% if plan.lifecycle|default('active') == 'active' %} <a class="plan-action" href="/plans/{{plan.id}}/edit">Edit</a>{% for action in ['abandon','archive'] %}<form method="post" action="/plans/{{plan.id}}/{{action}}"><input type="hidden" name="csrf" value="{{csrf}}"><button class="plan-action">{{action|title}} plan</button></form>{% endfor %}{% endif %}</div></td></tr>
-{% else %}<tr><td colspan="5">{{'No pending Tidal requests.' if pending_view else 'No active plans.'}}</td></tr>{% endfor %}
-</tbody></table></div>
+  <div class="page-heading"><h1>Plans</h1><a class="button button-primary" href="/library">New plan</a></div>
+  {% set pending_view = request.args.get('tidal_requests') == 'pending' %}
+  <nav class="tabs" aria-label="Plan views">
+    <a href="/plans" {% if not pending_view %}aria-current="page"{% endif %}>Active</a>
+    <a href="/plans?tidal_requests=pending" {% if pending_view %}aria-current="page"{% endif %}>Pending Tidal Requests</a>
+    <a href="/plans?watch=all">Tidal Request Watchlist</a>
+  </nav>
+  {% set unfinished = drafts|rejectattr('created_run_id')|rejectattr('abandoned_at')|list %}
+  {% if unfinished and not pending_view %}
+    <h2>Unfinished selections</h2>
+    <div class="record-list">
+    {% for draft in unfinished %}
+      <article class="record-line">
+        <div class="record-name"><strong>Unfinished selection</strong><span>{{draft.selection|length}} albums</span></div>
+        <div class="plan-row-actions">
+          <a class="plan-action" href="/selection/{{draft.id}}">Resume selection</a>
+          <form method="post" action="/selection/{{draft.id}}/abandon"><input type="hidden" name="csrf" value="{{csrf}}"><button class="plan-action">Abandon selection</button></form>
+        </div>
+      </article>
+    {% endfor %}
+    </div>
+  {% endif %}
+  <h2>{{'Pending Tidal Requests' if pending_view else 'Active plans'}}</h2>
+  <div class="record-list">
+    {% for plan in plans if plan.lifecycle|default('active') == 'active' and ((pending_view and plan.pending_tidal_requests) or (not pending_view and (not plan.pending_tidal_requests or plan.albums|default([])|length > plan.pending_tidal_requests))) %}
+      <article class="record-line">
+        <div class="record-name">
+          <a href="/plans/{{plan.id}}">{{plan.title}}</a>
+          <span>Created {{plan.created_at|utc_time}}{% if plan.latest_attempt_at %} · Last attempt {{plan.latest_attempt_at|utc_time}}{% endif %}</span>
+          <span>{{plan.confirmed_count}} confirmed · {{plan.review_required_count}} for review · {{plan.remaining_count}} awaiting review</span>
+          {% if plan.pending_tidal_requests %}<span>{{plan.pending_tidal_requests}} pending Tidal requests</span>{% endif %}
+        </div>
+        <span class="pill">{{plan.display_state|default(plan.lifecycle)|replace('_',' ')|title}}</span>
+        <div class="plan-row-actions">
+          <a class="plan-action" href="/plans/{{plan.id}}">Open plan</a>
+          <a class="plan-action" href="/plans/{{plan.id}}/edit">Edit</a>
+          <details class="manage"><summary>Manage</summary>
+            {% for action in ['abandon','archive'] %}
+              <form method="post" action="/plans/{{plan.id}}/{{action}}"><input type="hidden" name="csrf" value="{{csrf}}"><button class="plan-action">{{action|title}} plan</button></form>
+            {% endfor %}
+          </details>
+        </div>
+      </article>
+    {% else %}
+      <div class="empty-state">{{'No pending Tidal requests.' if pending_view else 'No active plans.'}} <a href="/upgrades">Review upgrades</a></div>
+    {% endfor %}
+  </div>
 </div>
 {% endblock %}

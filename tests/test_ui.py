@@ -47,7 +47,7 @@ class BrowserFlowTests(unittest.TestCase):
         self.client.post('/login',data={'password':'fixture-pass','csrf':csrf})
         self.csrf=self.client.get('/api/v1/session').json['csrf']
     def test_click_selection_flow_without_manual_ids_or_json(self):
-        self.assertEqual(self.client.get('/').location,'/library')
+        self.assertEqual(self.client.get('/').location,'/upgrades')
         response=self.client.post('/selection',data={'csrf':self.csrf})
         self.assertIn('draft_id=draft',response.location)
         page=self.client.get('/library?draft_id=draft&artist_id=1').get_data(as_text=True)

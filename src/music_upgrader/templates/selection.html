@@ -1,9 +1,9 @@
 {% extends 'base.html' %}
 {% block content %}
 <div class="page-content page-selection">
-<h2>Selected albums</h2>
+<h1>Selected albums</h1><p class="muted">Creating a plan starts edition matching. You choose when to download.</p>
 <a href="/library?draft_id={{draft.id}}">Browse more artists</a>
-<form method="post">
+<form class="panel" method="post">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <input type="hidden" name="revision" value="{{draft.revision}}">
 {% for album in draft.selection %}
@@ -20,7 +20,7 @@
 <form method="post" action="/selection/{{draft.id}}/finalize">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <input type="hidden" name="revision" value="{{draft.revision}}">
-<button {% if not draft.selection %}disabled{% endif %}>Create plan</button>
+<button class="button-primary" {% if not draft.selection %}disabled{% endif %}>Create plan</button>
 </form>
 </div>
 {% endblock %}

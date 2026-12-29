@@ -22,7 +22,11 @@ class StatusTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         for text in ('Status', 'Lidarr metadata freshness', 'Fresh albums', 'Legacy history', 'Library coverage', 'Tidal lookup scheduling', 'Tidal catalog activity', 'Recent Tidal lookup batches', 'these counts overlap', 'Not available yet'):
             self.assertIn(text, html)
-        self.assertIn('content="30"', html)
+        self.assertIn('/static/status.js', html)
+        with self.client.get('/static/status.js') as script:
+            self.assertIn('30000', script.text)
+            self.assertIn('document.hidden', script.text)
+            self.assertNotIn('location.reload', script.text)
         self.assertIn('Not cooling down', html)
         self.assertNotIn('1970-', html)
         self.assertIn('href="/status" aria-current="page"', html)
@@ -57,7 +61,7 @@ class StatusTests(unittest.TestCase):
             html = render_template('status.html', coverage={}, activity={'activity':{'day':{'requests':23}}}, metrics=metrics)
         for text in ('Albums checked · last day (all recorded history)','Recorded timestamps · last day','Estimated timestamps · last day','Oldest check','Newest check','37','31','23','On Schedule','role="img"','Measured snapshots only'):
             self.assertIn(text,html)
-        self.assertEqual(html.count('<svg '),2)
+        self.assertEqual(html.count('<svg class="status-chart"'),2)
         self.assertIn('UTC timestamp · estimated',html)
         self.assertIn('href="/status?range=7d"',html)
 
@@ -90,7 +94,7 @@ class StatusTests(unittest.TestCase):
                 self.assertLess(html.index('id="tidal-status"'), html.index('id="lidarr-status"'))
                 self.assertLess(html.index('Library coverage'), html.index('id="tidal-status"'))
                 self.assertLess(html.index('Recent Tidal lookup batches'), html.index('id="lidarr-status"'))
-                charts = html.split('<svg ')[1:]
+                charts = html.split('<svg class="status-chart"')[1:]
                 self.assertEqual(len(charts),2)
                 for chart in charts:
                     chart = chart.split('</svg>',1)[0]
@@ -113,7 +117,7 @@ class StatusTests(unittest.TestCase):
                 self.assertNotIn('<polyline',html)
                 import xml.etree.ElementTree as ET
                 import re
-                plots=[ET.fromstring(svg) for svg in re.findall(r'<svg .*?</svg>',html,re.S)]
+                plots=[ET.fromstring(svg) for svg in re.findall(r'<svg class="status-chart".*?</svg>',html,re.S)]
                 self.assertEqual(len(plots),2)
                 centers=[]
                 for plot in plots:

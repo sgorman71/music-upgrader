@@ -1,10 +1,19 @@
 {% extends 'base.html' %}
-{% block head %}<meta http-equiv="refresh" content="30">{% endblock %}
+{% block head %}<script defer src="/static/status.js"></script>{% endblock %}
 {% macro duration(seconds) %}{% if seconds is none %}Not recorded{% elif seconds >= 86400 %}{{(seconds / 86400)|round(1)}} days{% elif seconds >= 3600 %}{{(seconds / 3600)|round(1)}} hours{% elif seconds >= 60 %}{{(seconds / 60)|round(1)}} minutes{% else %}{{seconds}} seconds{% endif %}{% endmacro %}
 {% block content %}
-<div class="page-content page-status"><h2>Status</h2>
-<p>Library coverage and background catalog activity. Updates every 30 seconds without requesting catalog metadata.</p>
+<div class="page-content page-status"><div class="page-heading"><h1>System health</h1>
+<a class="button" href="{{request.full_path.rstrip('?')}}">Refresh</a></div>
+<p id="monitor-note" role="status" class="muted">Saved activity only. Refresh to see the latest counts.</p>
+<div id="monitor-data">
 {% set metrics=metrics|default({}) %}{% set health=metrics.health|default({}) %}{% set albums=metrics.albums|default({}) %}
+<section class="panel">
+  <span class="eyebrow">Tidal schedule</span>
+  <h2>{{health.state|default('Waiting')|replace('_',' ')|title}}</h2>
+  <p>{{health.reason|default('Waiting for recorded schedule history.')}}</p>
+  {% if coverage.failed|default(0) and scan_id %}<a href="/candidates?scan_id={{scan_id|urlencode}}&amp;show=all&amp;check_status=failed">Review {{coverage.failed}} failed checks</a>{% endif %}
+  {% if lidarr is defined and lidarr.last_success_at %}<p>Last successful Lidarr refresh · {{lidarr.last_success_at|utc_time}}</p>{% endif %}
+</section>
 {% if watch_counts is defined %}
 <section class="status-card"><h3><a href="/plans?watch=all">Tidal Request Watchlist</a></h3>
 <dl class="status-metrics">{% for key,label in watch_labels.items() %}
@@ -19,7 +28,7 @@
 {% if coverage.stale %}<p role="status">Inventory refresh unavailable; last known counts retained.</p>{% endif %}</section>
 <p class="status-note">Finished checks include successful and failed attempts. Successful checks may still require edition review. Queued albums can have an earlier completed check, so these counts overlap. Temporary exclusions are albums in active plans. Rejected editions are suppressed only while their evidence is unchanged; imported albums return to periodic discovery. Failed checks count unresolved lookup errors, including errors awaiting retry. Unavailable albums are retained outside the current library total.</p>
 </section>
-<section aria-labelledby="tidal-status"><h2 id="tidal-status">Tidal Status</h2>
+<details id="tidal-status" {% if request.args.get('range') %}open{% endif %}><summary>Tidal Status · Charts and lookup activity</summary>
 <section class="status-health" aria-label="Tidal schedule health"><h3>{{health.state|default('Waiting')|replace('_',' ')|title}}</h3><p>{{health.reason|default('Waiting for recorded schedule history.')}}</p><dl class="status-metrics">{% for key,label in [('overdue_seconds','Overdue duration'),('last_batch_duration_seconds','Last batch duration')] %}<div><dt>{{label}}</dt><dd>{{duration(health[key]|default(none))}}</dd></div>{% endfor %}{% for key,label in [('last_batch_at','Last batch completion'),('last_progress_at','Last actual progress')] %}<div><dt>{{label}}</dt><dd>{{health[key]|default(none)|utc_time}}</dd></div>{% endfor %}<div><dt>Time since actual progress</dt><dd>{{duration(health.last_progress_age_seconds|default(none))}}</dd></div></dl></section>
 <section class="status-card status-album-summary"><h3>Album check history</h3><dl class="status-metrics">{% for key,label in [('last_day_total','Albums checked · last day (all recorded history)'),('last_day_actual','Recorded timestamps · last day'),('last_day_estimated','Estimated timestamps · last day'),('successful','Successful checks · last day'),('failed','Failed attempts · last day'),('unchecked','Albums without a recorded discovery check'),('stale','Stale albums awaiting recheck')] %}<div><dt>{{label}}</dt><dd>{{albums[key]|default(0)}}</dd></div>{% endfor %}<div><dt>Oldest check</dt><dd>{{albums.oldest_at|default(none)|utc_time}}{% if albums.oldest_estimated|default(false) %} · estimated{% endif %}</dd></div><div><dt>Newest check</dt><dd>{{albums.newest_at|default(none)|utc_time}}{% if albums.newest_estimated|default(false) %} · estimated{% endif %}</dd></div></dl><p>Distinct albums in the current scan, including legacy recorded checks and estimated history; these totals are not Tidal-only throughput. Daily totals classify each album by its latest check in the window; the oldest/newest dates describe available albums’ current last checks. Estimated dates include approved backfills; they are not measured throughput. Requests are counted separately below.</p></section>
 <p class="status-note">{% if metrics.tracking_started_at|default(none) %}Backlog observation history began {{metrics.tracking_started_at|utc_time}}. Earlier check dates come from saved results; earlier backlog levels are unavailable.{% else %}Measured progress history has not started yet. Saved check dates can still be shown.{% endif %} Backlog snapshots are recorded every five minutes. {% if metrics.source_started_at|default(none) %}Verified Tidal recording began {{metrics.source_started_at|utc_time}}.{% endif %}</p>
@@ -70,12 +79,13 @@
 {% if activity.recent_batches|default([]) %}<div class="table-scroll"><table><thead><tr><th scope="col">Started (Eastern)</th><th scope="col">Albums completed</th><th scope="col">Requests</th><th scope="col">Outcome</th></tr></thead><tbody>
 {% for batch in activity.recent_batches %}<tr><td>{{batch.created_at|utc_time}}</td><td>{{batch.completed}} / {{batch.selected}}</td><td>{{batch.requests}}</td><td>{{batch.state|replace('_',' ')|title}}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>No scheduled batches recorded yet.</p>{% endif %}
 </section>
-</section>
-<section aria-labelledby="lidarr-status"><h2 id="lidarr-status">Lidarr Status</h2>
+</details>
+<details id="lidarr-status"><summary>Lidarr Status · Metadata freshness</summary>
 {% set lidarr=lidarr|default({}) %}
 <section class="status-card"><h3>Lidarr metadata freshness</h3><p>Independent five-minute refreshes. Freshness means last read from Lidarr; existing files are not independently verified on disk.</p><dl class="status-metrics">
 <div><dt>Sync state</dt><dd>{{lidarr.state|default('Waiting')|replace('_',' ')|title}}</dd></div>
 {% for key,label in [('fresh','Fresh albums'),('stale','Stale albums'),('never_refreshed','Never refreshed'),('incomplete','Incomplete quality metadata'),('failed','Failed refreshes'),('completed','Refresh progress'),('total','Available albums')] %}<div><dt>{{label}}</dt><dd>{{lidarr[key]|default('Not recorded')}}</dd></div>{% endfor %}
 {% for key,label in [('next_refresh_at','Next refresh'),('last_inventory_at','Last inventory refresh'),('last_success_at','Last successful metadata refresh'),('oldest_success_at','Oldest successful observation')] %}<div><dt>{{label}}</dt><dd>{{lidarr[key]|default(none)|utc_time}}</dd></div>{% endfor %}</dl></section>
-</section>
+</details>
+</div>
 </div>{% endblock %}

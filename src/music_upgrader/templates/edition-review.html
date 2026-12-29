@@ -1,20 +1,27 @@
 {% extends 'base.html' %}
+{% from 'art.jinja' import cover %}
+{% block title %}Compare editions · {{preview.library.title}}{% endblock %}
 {% block content %}
-<div class="page-content page-edition-review">
-<h2>Compare editions</h2>
-<p>Catalog labels and Lidarr-reported properties are not delivered-file measurements or proof of an audio upgrade. Manual confirmation records your edition intent only.</p>
-<p>{{preview.library.artist}} — {{preview.library.title}} / Tidal: {{preview.tidal.title}} {{preview.tidal.version or ''}}</p>
+<div class="page-content page-edition-review stack">
+<a href="/plans/{{plan.id}}#album-{{album_id}}">Back to plan</a>
+<div class="album-heading">
+  {{ cover(album_id) }}
+  <div><p class="eyebrow">{{preview.library.artist}} — {{preview.library.title}}</p><h1>Compare editions</h1></div>
+</div>
+<div class="panel stack">
+<div class="quality-comparison">
+  <section><h2>Library</h2><p>{{preview.library.title}}</p>
+    <p>{{preview.library.files|candidate_quality_summary}} · Lidarr reported</p></section>
+  <section><h2>Tidal</h2><p>{{preview.tidal.title}} {{preview.tidal.version or ''}}</p>
+    <p>{{preview.tidal.catalog_quality or 'Unknown'}} · Catalog estimate</p></section>
+</div>
 {% set alignment = preview.comparison.alignment %}
 {% if alignment %}
 <p><strong>{{'Album identified' if alignment.identity == 'matched' else 'Album identity needs review'}}</strong> · {{alignment.matched}} original tracks aligned · {{alignment.missing}} unmatched · {{alignment.extra}} additional Tidal tracks</p>
 {% if alignment.different_release %}<p>Alternate release. All additional tracks stay with the album. Lidarr must identify a complete target release before a release switch.</p>{% endif %}
 {% endif %}
-<p>Tracked library release: {% if preview.library.tracked_release %}
-{% set release = preview.library.tracked_release %}{{release.title or 'Title unknown'}}{% if release.disambiguation %} — {{release.disambiguation}}{% endif %}
-{% if release.country %} · {{release.country|join(', ') if release.country is not string else release.country}}{% endif %}
-{% if release.format %} · {{release.format}}{% endif %}
-{% else %}Unknown{% endif %}. This does not certify mastering provenance.</p>
-<p>Library release date: {{preview.library.release_date or 'Unknown'}} · Tidal release date: {{preview.tidal.release_date or 'Unknown'}} · Version: {{preview.tidal.version or 'Not specified'}} · Explicit: {{preview.tidal.explicit|default(none)|yes_no}}</p>
+<p class="muted">Only downloaded files can establish the actual quality. Confirmation records your choice and does not start a download.</p>
+</div>
 {% if preview.tidal.catalog_quality not in ['HIGH','LOW','LOSSLESS','HI_RES_LOSSLESS'] %}<p>Lossless availability unknown.</p>{% endif %}
 <p>Catalog quality: {{preview.tidal.catalog_quality or 'Unknown'}} · Modes: {{preview.tidal.audio_modes|join(', ')}} · Country: {{preview.tidal.country}}</p>
 {% if 'Lossless unavailable for this edition' in preview.comparison.issues %}
@@ -24,14 +31,6 @@
 {% if 'Library and Tidal artist labels differ.' in preview.comparison.issues %}
 <p role="alert">Artist names differ. Your library: <strong>{{preview.library.artist}}</strong>. Tidal: <strong>{{preview.tidal.artist}}</strong>. This difference also needs resolution before approval.</p>
 {% endif %}
-<p>Library observation: {{preview.library.observed_at|utc_time}} · Tidal observation: {{preview.tidal.observed_at|utc_time}}</p>
-<a href="?refresh=true">Refresh comparison</a>
-<h3>Lidarr-reported file properties</h3>
-<ul>
-{% for file in preview.library.files %}
-<li>{{file.codec or 'Unknown codec'}} · {% if file.codec|lower in ['mp3','aac'] %}Lossy (bit depth not applicable){% else %}{{file.bits or 'Unknown'}} bit{% endif %} · {{file.sample_rate_hz or 'Unknown'}} Hz · {{file.channels or 'Unknown'}} channels</li>
-{% endfor %}
-</ul>
 <p>Future request policy: MAX stereo, no Atmos. No acquisition will start.</p>
 {% for issue in preview.comparison.blockers|default(preview.comparison.issues) %}
 {% if issue not in ['Lossless unavailable for this edition', 'Library and Tidal artist labels differ.'] %}
@@ -40,9 +39,12 @@
 {% endfor %}
 {% if preview.comparison.warnings %}
 <h3>Warnings — do not block downloads</h3>
-<p>Confirming the edition accepts these metadata differences for a download attempt. Every imported track must pass audio verification. Missing or failed tracks can keep their existing library files while verified tracks are upgraded.</p>
+<p>Confirming the edition accepts these metadata differences for a download attempt. Every imported track must pass audio verification. {% if alignment and alignment.alternate %}This layout requires a complete import.{% else %}Missing or failed tracks can keep their existing library files while verified tracks are upgraded.{% endif %}</p>
 <ul>{% for warning in preview.comparison.warnings %}<li>{{warning}}</li>{% endfor %}</ul>
 {% endif %}
+<details {% if preview.comparison.requires_review or preview.comparison.warnings or (alignment and alignment.missing) %}open{% endif %}>
+<summary>Compare tracks ({{preview.comparison.rows|length}})</summary>
+<div class="table-scroll">
 <table>
 <caption>Complete track comparison</caption>
 <thead>
@@ -66,7 +68,28 @@
 {% endfor %}
 </tbody>
 </table>
-<form method="post" action="/plans/{{plan.id}}/albums/{{album_id}}/confirm">
+</div></details>
+<details><summary>Release details and file properties</summary>
+<p>Tracked library release: {% if preview.library.tracked_release %}
+{% set release = preview.library.tracked_release %}{{release.title or 'Title unknown'}}{% if release.disambiguation %} — {{release.disambiguation}}{% endif %}
+{% if release.country %} · {{release.country|join(', ') if release.country is not string else release.country}}{% endif %}
+{% if release.format %} · {{release.format}}{% endif %}
+{% else %}Unknown{% endif %}. This does not certify mastering provenance.</p>
+<p>Library release date: {{preview.library.release_date or 'Unknown'}} · Tidal release date: {{preview.tidal.release_date or 'Unknown'}} · Version: {{preview.tidal.version or 'Not specified'}} · Explicit: {{preview.tidal.explicit|default(none)|yes_no}}</p>
+<p>Library observation: {{preview.library.observed_at|utc_time}} · Tidal observation: {{preview.tidal.observed_at|utc_time}}</p>
+
+<h3>Lidarr-reported file properties</h3>
+<ul>
+{% for file in preview.library.files %}
+<li>{{file.codec or 'Unknown codec'}} · {% if file.codec|lower in ['mp3','aac'] %}Lossy (bit depth not applicable){% else %}{{file.bits or 'Unknown'}} bit{% endif %} · {{file.sample_rate_hz or 'Unknown'}} Hz · {{file.channels or 'Unknown'}} channels</li>
+{% endfor %}
+</ul>
+</details>
+<div class="actions">
+  <a href="?refresh=true{% if request.args.get('query') %}&amp;query={{request.args.get('query')|urlencode}}&amp;offset={{request.args.get('offset',0,type=int)}}{% endif %}">Refresh comparison</a>
+  <a href="/plans/{{plan.id}}/albums/{{album_id}}/editions{% if request.args.get('query') %}?query={{request.args.get('query')|urlencode}}&amp;offset={{request.args.get('offset',0,type=int)}}{% endif %}">Choose another edition</a>
+</div>
+<form class="panel stack" method="post" action="/plans/{{plan.id}}/albums/{{album_id}}/confirm">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <input type="hidden" name="snapshot_id" value="{{preview.snapshot_id}}">
 <input type="hidden" name="revision" value="{{preview.revision}}">
@@ -81,9 +104,9 @@
 <label>Reason (required for a different release)<textarea name="reason" maxlength="1000">
 </textarea>
 </label>
-<button name="decision" value="confirmed" {% if "Lossless unavailable for this edition" in preview.comparison.issues %}disabled{% endif %}>Confirm edition</button>
-<p><a href="/plans/{{plan.id}}/albums/{{album_id}}/editions">Choose another edition</a></p>
-<button name="decision" value="review_required">Keep for review</button>
+<div class="actions"><button class="button-primary" name="decision" value="confirmed" {% if "Lossless unavailable for this edition" in preview.comparison.issues %}disabled{% endif %}>Confirm edition</button>
+
+<button name="decision" value="review_required">Keep for review</button></div>
 </form>
 </div>
 {% endblock %}
