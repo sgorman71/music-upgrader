@@ -43,6 +43,9 @@
 {% if data.results|selectattr('reason','equalto','missing_metadata')|list %}
 <small>Some editions were excluded because their metadata was incomplete.</small>
 {% endif %}
+{% if d.status=='no_upgrade' and data.results|selectattr('compatibility','defined')|selectattr('compatibility','equalto','unknown')|list %}
+<small>Some other editions lack track lists. Their reported track counts or quality rule them out as upgrades.</small>
+{% endif %}
 <small>Saved evidence · {{ data.observed_at|utc }}</small>
 {% if best and d.status!='not_found' %}
 <hr>{{ match(best,link,d.status) }}

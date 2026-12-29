@@ -20,6 +20,57 @@ def edition(**kwargs):
 
 
 class OfflineDiscoveryTests(unittest.TestCase):
+    def test_reprise_with_distinct_lengths_requires_strong_layout(self):
+        songs = ['North', 'Echo', 'East', 'West', 'Echo (Reprise)', 'South']
+        library = release(songs)
+        candidate = edition(songs=[s.replace(' (Reprise)', '') for s in songs])
+        library['tracks'][4]['duration_ms'] = 45000
+        candidate['tracks'][4]['duration_ms'] = 47000
+        r = compare(library, candidate)
+        self.assertEqual((r['matched'], r['decision']), (6, 'review'))
+        self.assertEqual([p['library']['number'] for p in r['rows']], list(range(1, 7)))
+        self.assertEqual(sum(p['inferred'] for p in r['rows']), 2)
+        for changes in [dict(duration_ms=200000), dict(version='Live'), dict(duration_ms=None)]:
+            changed = deepcopy(candidate)
+            changed['tracks'][4].update(changes)
+            self.assertEqual(compare(library, changed)['matched'], 4)
+        candidate['tracks'][1]['duration_ms'], candidate['tracks'][4]['duration_ms'] = 47000, 200000
+        self.assertEqual(compare(library, candidate)['matched'], 4)
+
+    def test_spelling_inference_is_not_an_automatic_upgrade(self):
+        library = release(['Sun', 'Moon', 'Old Goldie', 'Stars', 'Rain'])
+        candidate = edition(songs=['Sun', 'Moon', 'Old Goldy', 'Stars', 'Rain'])
+        r = compare(library, candidate)
+        self.assertEqual((r['matched'], r['decision']), (5, 'review'))
+        self.assertTrue(r['rows'][2]['inferred'])
+        library['tracks'][2]['isrc'] = 'A'
+        candidate['tracks'][2]['isrc'] = 'B'
+        self.assertEqual(compare(library, candidate)['matched'], 4)
+        self.assertEqual(compare(release(['Old Goldie']), edition(songs=['Old Goldy']))['matched'], 0)
+
+    def test_unusable_alternatives_cannot_hide_a_full_non_upgrade_match(self):
+        library = release()
+        known = dict(edition(), catalog_quality='LOSSLESS')
+        alternative = dict(id=8, artist='The Band', title='Songs', track_count=4,
+                           available=True, catalog_quality='LOSSLESS')
+        short = dict(alternative, track_count=1, catalog_quality='HI_RES_LOSSLESS')
+        for alt in (alternative, short):
+            result = discover(library, [alt, known], search_complete=True)
+            self.assertEqual(result['status'], 'no_upgrade')
+            self.assertFalse(result['evidence_complete'])
+            self.assertEqual(result['results'][0]['tidal_id'], known['id'])
+            self.assertIsNone(result['selected_id'])
+            for other in ([], [edition()], [dict(known, tracks=known['tracks'][:3])]):
+                self.assertEqual(discover(library, [alt, *other], search_complete=True)['status'], 'incomplete')
+        for changes in (dict(available=None), dict(track_count=0), dict(catalog_quality=None),
+                        dict(catalog_quality='HI_RES_LOSSLESS'), dict(sync_error=True),
+                        dict(complete=False), dict(tracks=known['tracks'][:1])):
+            result = discover(library, [known, dict(alternative, **changes)], search_complete=True)
+            self.assertEqual(result['status'], 'incomplete')
+        library['musicbrainz_release_group_id'] = '11111111-1111-1111-1111-111111111111'
+        alternative['musicbrainz_release_group_id'] = '22222222-2222-2222-2222-222222222222'
+        self.assertEqual(discover(library, [known, alternative], search_complete=True)['status'], 'incomplete')
+
     def test_demo_provenance_preserves_distinct_studio_recording(self):
         library = release(['Song', 'Another (demo)', 'Song (demo version)'])
         candidate = edition(songs=['Song (Previously Unreleased Demo Version)', 'Song',

@@ -66,6 +66,20 @@ class PortalTests(unittest.TestCase):
                 self.assertNotIn('Record request', page)
                 self.assertNotIn('Potential hi-res upgrade', page)
 
+    def test_unverified_alternative_is_disclosed_on_known_match(self):
+        known = candidate(7, catalog_quality='LOSSLESS')
+        summary = dict(id=8, artist='Band', title='Record', track_count=1, available=True,
+                       catalog_quality='LOSSLESS')
+        sid = self.save([summary, known])
+        page = self.client.get('/album/' + sid).text
+        self.assertIn('Matched · no upgrade', page)
+        self.assertIn('Some other editions lack track lists', page)
+        self.assertFalse(self.store.inspect(sid)['decision']['evidence_complete'])
+        sid = self.save([dict(summary, catalog_quality='HI_RES_LOSSLESS'), known])
+        page = self.client.get('/album/' + sid).text
+        self.assertIn('Incomplete evidence', page)
+        self.assertNotIn('rule them out as upgrades', page)
+
     def test_unverified_self_title_does_not_claim_missing_songs(self):
         sid = self.save([candidate(6, title='Self-Titled', tracks=[])], title='Band')
         page = self.client.get('/album/' + sid).text

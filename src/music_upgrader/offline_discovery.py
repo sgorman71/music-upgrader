@@ -1,4 +1,5 @@
 """Deterministic discovery over detached evidence. No provider or workflow imports."""
+import math
 import re
 from collections import Counter
 
@@ -138,13 +139,73 @@ def _disc_pairs(left, right, pairs):
     return result
 
 
+def _anchored_pairs(left, right, pairs):
+    """Resolve narrow spelling and reprise ambiguities, never by position alone."""
+    def position(t):
+        return t.get('disc'), t.get('number')
+
+    anchors = [(a, b) for a, b in pairs if a and b]
+    if (len(left) != len(right) or len(anchors) == len(left)
+            or len(anchors) < max(4, len(left) * 2 / 3)
+            or any(position(a) != position(b) or track_key(a.get('title')) != track_key(b.get('title'))
+                   for a, b in anchors)):
+        return {}
+    layouts = [{position(t): t for t in side} for side in (left, right)]
+    if len(layouts[0]) != len(left) or layouts[0].keys() != layouts[1].keys():
+        return {}
+
+    def signature(t):
+        name = TAG.sub('', t.get('title') or '')
+        base = re.sub(r'\s*[\[(]reprise[\])]\s*$', '', name, flags=re.I)
+        key = track_key(base)
+        return re.sub('ie$', 'y', key), key, base != name
+
+    def supported(a, b):
+        x, y = a.get('duration_ms'), b.get('duration_ms')
+        return (all(type(n) in (int, float) and n > 0 and math.isfinite(n) for n in (x, y))
+                and abs(x - y) <= 3000 and not _song(a)[1] and not _song(b)[1]
+                and not (a.get('isrc') and b.get('isrc') and a['isrc'] != b['isrc']))
+
+    groups = {}
+    for side, layout in enumerate(layouts):
+        for pos, track in layout.items():
+            key, spelling, reprise = signature(track)
+            groups.setdefault(key, ({}, {}))[side][pos] = (spelling, reprise)
+    missing = {position(a) for a, b in pairs if a and not b}
+    missing &= {position(b) for a, b in pairs if b and not a}
+    result = {}
+    for key, (originals, editions) in groups.items():
+        if not key or originals.keys() != editions.keys() or not missing.issuperset(originals):
+            continue
+        if not all(supported(layouts[0][p], layouts[1][p]) for p in originals):
+            continue
+        if len(originals) == 1:
+            p = next(iter(originals))
+            if len(key) < 6 or originals[p][0] == editions[p][0] or originals[p][1] or editions[p][1]:
+                continue
+        elif len(originals) == 2:
+            # Only one side labels a reprise. Both durations must distinguish it.
+            labels = [*originals.values(), *editions.values()]
+            if len({name for name, _ in labels}) != 1 or sum(flag for _, flag in labels) != 1:
+                continue
+            p, q = originals
+            if any(abs(side[p]['duration_ms'] - side[q]['duration_ms']) < 10000 for side in layouts):
+                continue
+        else:
+            continue
+        for p in originals:
+            result[id(layouts[1][p])] = layouts[0][p]
+    return result
+
+
 def _rows(left, right):
     # Keep v1's unique anchors and conservative fuzzy matching. Pair leftover
     # versions only for a unique song on both sides, never by position alone.
     songs = {id(t): _song(t) for t in left + right}
     counts = [Counter(songs[id(t)][0] for t in side) for side in (left, right)]
     pairs = list(aligned_rows({'tracks': left}, {'tracks': right}))
-    disc_pairs = _disc_pairs(left, right, pairs)
+    inferred_pairs = _disc_pairs(left, right, pairs)
+    inferred_pairs.update(_anchored_pairs(left, right, pairs))
     # A demo can occur alongside the studio track with the same base title.
     demos = [{id(t): songs[id(t)][0] for t in side if songs[id(t)][1] == {'demo'}}
              for side in (left, right)]
@@ -156,8 +217,8 @@ def _rows(left, right):
         inferred = False
         if b and not a:
             key = songs[id(b)][0]
-            if id(b) in disc_pairs:
-                a = disc_pairs[id(b)]
+            if id(b) in inferred_pairs:
+                a = inferred_pairs[id(b)]
                 inferred = True
             elif (key and id(b) in demos[1] and demo_counts[0][key] == demo_counts[1][key] == 1
                   and key in missing_demos):
@@ -263,6 +324,17 @@ def compare(library, tidal):
                 compatibility=compatibility, quality=quality, decision=decision, credit_review=credit_review)
 
 
+def _non_upgrade_summary(library, candidate, result):
+    """Only intact catalog summaries can rule out an actionable alternative."""
+    total = candidate.get('track_count')
+    return (not candidate.get('tracks') and candidate.get('complete') is None
+            and not candidate.get('sync_error') and words(candidate['artist']) and words(candidate['title'])
+            and type(total) is int and total > 0 and candidate.get('available') is True
+            and candidate.get('catalog_quality') in ('LOW', 'HIGH', 'LOSSLESS', 'HI_RES_LOSSLESS')
+            and _references(library, candidate) != 'conflict'
+            and (total < len(library['tracks']) or result['quality'] == 'none'))
+
+
 def discover(library, candidates, *, search_complete=None):
     """Return one album decision. A skipped album never consumes the candidate iterable."""
     gate = eligibility(library)
@@ -272,6 +344,7 @@ def discover(library, candidates, *, search_complete=None):
     results = []
     complete = True
     irrelevant_gap = False
+    summary_gap = False
     for candidate in candidates:
         if not all(candidate.get(k) for k in ('id', 'title', 'artist')):
             # A title can add at most one point. Preserve evidence of the gap
@@ -287,14 +360,20 @@ def discover(library, candidates, *, search_complete=None):
         if candidate_score(library, candidate) < SCREEN:
             continue
         result = compare(library, candidate)
-        complete &= result['compatibility'] != 'unknown'
+        if result['compatibility'] == 'unknown':
+            if _non_upgrade_summary(library, candidate, result):
+                summary_gap = True
+            else:
+                complete = False
         results.append(result)
     order = ('recommend', 'review', 'no_upgrade', 'not_found')
     # A speculative review must not hide a known match with no quality gain.
     results.sort(key=lambda r: (r['identity'] != 'matched', order.index(r['decision']),
                                 -r['matched'], -r['score'], r['tidal_id']))
     status = results[0]['decision'] if results else 'not_found'
-    if search_complete is not True or not complete or (irrelevant_gap and status != 'no_upgrade'):
+    gap = irrelevant_gap or summary_gap
+    if (search_complete is not True or not complete or (gap and status != 'no_upgrade')
+            or (summary_gap and results[0]['missing'])):
         status = 'incomplete'
-    return dict(status=status, search_complete=search_complete, evidence_complete=complete and not irrelevant_gap,
+    return dict(status=status, search_complete=search_complete, evidence_complete=complete and not gap,
                 selected_id=results[0]['tidal_id'] if status == 'recommend' else None, results=results)
