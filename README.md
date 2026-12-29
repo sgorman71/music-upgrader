@@ -4,6 +4,10 @@ Music Upgrader helps a single library administrator find potential audio upgrade
 
 Automatic edition matching, candidate discovery and periodic catalog rechecks prepare upgrade plans. Downloads and imports require explicit actions.
 
+## Offline discovery experiment
+
+The v2 experiment runs only against a private, sanitized archive. It has no live provider or scheduler entry point. See [Offline benchmark](docs/offline-benchmark.md) for inputs, replay instructions and limitations.
+
 ## Documentation
 
 | Guide | Contents |
