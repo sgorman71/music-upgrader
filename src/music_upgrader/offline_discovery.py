@@ -50,6 +50,9 @@ def _title(album):
 
 def _title_score(left, right):
     a, b = _title(left), _title(right)
+    artist = words(left.get('artist'))
+    if artist and artist == words(right.get('artist')) and {a, b} == {artist, 'self titled'}:
+        return 1
     if (a.isdecimal() or b.isdecimal()) and a != b:
         return 0
     return max(similarity(album_key(left.get('title')), album_key(right.get('title'))),
@@ -67,12 +70,21 @@ def _references(left, right):
     return 'unknown'
 
 
+def _contributor(library, candidate):
+    artist = words(library.get('artist'))
+    credits = re.split(r'\s+&\s+', candidate.get('artist') or '')
+    return bool(artist and len(credits) == 2 and all(map(words, credits))
+                and artist in map(words, credits))
+
+
 def candidate_score(library, candidate):
     """Rank for inspection only. Preserve the number in artist-prefixed titles."""
     if _references(library, candidate) == 'shared':
         return 2.0
     artist = credit_score(library.get('artist'), candidate.get('artist'))
     title = _title_score(library, candidate)
+    if title == 1 and _contributor(library, candidate):
+        artist = max(.7, artist)
     return artist + title if artist >= .7 or title == 1 else 0
 
 
@@ -81,11 +93,49 @@ def _song(track):
     labels = {version_key(track.get('version'))} - {''}
     while match := _SUFFIX.search(title):
         label = words(next(g for g in match.groups() if g))
+        if label == 'previously unreleased song':
+            title = title[:match.start()]
+            continue
+        if label in ('previously unreleased demo version', 'demo version'):
+            label = 'demo'
         if not _VARIANT.search(label):
             break
         labels.add(label)
         title = title[:match.start()]
     return track_key(title), labels
+
+
+def _disc_pairs(left, right, pairs):
+    """Resolve repeated titles only where the whole multi-disc layout agrees."""
+    if len(left) != len(right) or not any(a is None for a, _ in pairs):
+        return {}
+
+    def layout(side):
+        return {(t.get('disc'), t.get('number')): track_key(t.get('title')) for t in side}
+
+    titles = layout(left)
+    if len(titles) != len(left) or titles != layout(right):
+        return {}
+    discs = {disc for disc, _ in titles}
+    counts = Counter(titles.values())
+    anchors = {disc for (disc, _), key in titles.items() if key and counts[key] == 1}
+    if len(discs) < 2 or anchors != discs:
+        return {}
+    by_disc = Counter((disc, key) for (disc, _), key in titles.items())
+    missing = {(a.get('disc'), a.get('number')): a for a, b in pairs if a and not b}
+    result = {}
+    for a, b in pairs:
+        if a and b and (a.get('disc'), a.get('number')) != (b.get('disc'), b.get('number')):
+            return {}
+        if b and not a:
+            pos = b.get('disc'), b.get('number')
+            key = titles[pos]
+            if pos in missing and key and by_disc[pos[0], key] == 1:
+                original = missing[pos]
+                if original.get('isrc') and b.get('isrc') and original['isrc'] != b['isrc']:
+                    return {}
+                result[id(b)] = original
+    return result
 
 
 def _rows(left, right):
@@ -94,13 +144,29 @@ def _rows(left, right):
     songs = {id(t): _song(t) for t in left + right}
     counts = [Counter(songs[id(t)][0] for t in side) for side in (left, right)]
     pairs = list(aligned_rows({'tracks': left}, {'tracks': right}))
+    disc_pairs = _disc_pairs(left, right, pairs)
+    # A demo can occur alongside the studio track with the same base title.
+    demos = [{id(t): songs[id(t)][0] for t in side if songs[id(t)][1] == {'demo'}}
+             for side in (left, right)]
+    demo_counts = [Counter(side.values()) for side in demos]
+    missing_demos = {demos[0][id(a)]: a for a, b in pairs if a and not b and id(a) in demos[0]}
     unused = {songs[id(a)][0]: a for a, b in pairs if a and not b}
     used = set()
     for a, b in pairs:
+        inferred = False
         if b and not a:
             key = songs[id(b)][0]
-            if key and counts[0][key] == counts[1][key] == 1 and key in unused:
+            if id(b) in disc_pairs:
+                a = disc_pairs[id(b)]
+                inferred = True
+            elif (key and id(b) in demos[1] and demo_counts[0][key] == demo_counts[1][key] == 1
+                  and key in missing_demos):
+                a = missing_demos[key]
+            elif key and counts[0][key] == counts[1][key] == 1 and key in unused:
                 a = unused[key]
+            if a and id(a) in used:
+                a = None
+            if a:
                 used.add(id(a))
         elif not b and id(a) in used:
             continue
@@ -111,7 +177,7 @@ def _rows(left, right):
                 variant |= a['explicit'] != b['explicit']
             if a.get('isrc') and b.get('isrc'):
                 variant |= a['isrc'] != b['isrc']
-        yield dict(library=a, tidal=b, variant=variant)
+        yield dict(library=a, tidal=b, variant=variant, inferred=inferred)
 
 
 def _quality(library, tidal):
@@ -163,19 +229,25 @@ def compare(library, tidal):
     # Strong track and title evidence may identify a collaboration or a stylized
     # credit. Keep that credit difference visible for review before recommending.
     credit_review = artist < .85
-    plausible_credit = not credit_review or (artist >= .7 and title == 1 and matched >= 4 and fraction >= .9)
+    contributor = _contributor(library, tidal)
+    strong_credit = (artist >= .7 and fraction >= .9) or (contributor and fraction == 1)
+    plausible_credit = not credit_review or (title == 1 and matched >= 4 and strong_credit)
     if references == 'conflict':
         identity = 'conflict'
     elif not complete:
         identity = 'uncertain'
     elif plausible_credit and covered and (not collection or references == 'shared'):
         identity = 'matched'
+    elif (references != 'shared' and matched == 1 and len(left) >= 4
+          and ((artist < .7 and not contributor) or (len(right) == 1 and title < .7))):
+        identity = 'not_found'
     elif matched or references == 'shared' or (title >= .9 and artist >= .85):
         identity = 'uncertain'
     else:
         identity = 'not_found'
     compatibility = ('unknown' if not complete else 'incomplete' if matched < len(left)
-                     else 'review' if variants or album_variant else 'complete')
+                     else 'review' if variants or album_variant or any(r['inferred'] for r in rows)
+                     else 'complete')
     quality = _quality(library, tidal)
     decision = 'review'
     if identity == 'not_found':
@@ -199,8 +271,17 @@ def discover(library, candidates, *, search_complete=None):
                     selected_id=None, results=[])
     results = []
     complete = True
+    irrelevant_gap = False
     for candidate in candidates:
         if not all(candidate.get(k) for k in ('id', 'title', 'artist')):
+            # A title can add at most one point. Preserve evidence of the gap
+            # even when this artist cannot possibly reach the screen.
+            if (candidate.get('id') and candidate.get('artist') and not candidate.get('title')
+                    and _references(library, candidate) != 'shared'
+                    and not _contributor(library, candidate)
+                    and 1 + credit_score(library.get('artist'), candidate['artist']) < SCREEN):
+                irrelevant_gap = True
+                continue
             complete = False
             continue
         if candidate_score(library, candidate) < SCREEN:
@@ -213,7 +294,7 @@ def discover(library, candidates, *, search_complete=None):
     results.sort(key=lambda r: (r['identity'] != 'matched', order.index(r['decision']),
                                 -r['matched'], -r['score'], r['tidal_id']))
     status = results[0]['decision'] if results else 'not_found'
-    if search_complete is not True or not complete:
+    if search_complete is not True or not complete or (irrelevant_gap and status != 'no_upgrade'):
         status = 'incomplete'
-    return dict(status=status, search_complete=search_complete, evidence_complete=complete,
+    return dict(status=status, search_complete=search_complete, evidence_complete=complete and not irrelevant_gap,
                 selected_id=results[0]['tidal_id'] if status == 'recommend' else None, results=results)

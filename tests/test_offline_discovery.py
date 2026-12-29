@@ -20,6 +20,69 @@ def edition(**kwargs):
 
 
 class OfflineDiscoveryTests(unittest.TestCase):
+    def test_demo_provenance_preserves_distinct_studio_recording(self):
+        library = release(['Song', 'Another (demo)', 'Song (demo version)'])
+        candidate = edition(songs=['Song (Previously Unreleased Demo Version)', 'Song',
+                                   'Another (Demo) (Previously Unreleased Song)'])
+        result = compare(library, candidate)
+        self.assertEqual((result['matched'], result['variants']), (3, 0))
+        self.assertEqual([r['library']['number'] for r in result['rows']], [3, 1, 2])
+        self.assertEqual(compare(release(['Song']), edition(songs=['Song (Demo)']))['decision'], 'review')
+
+    def test_one_shared_song_is_not_a_release(self):
+        unrelated = dict(edition(songs=['Alpha', 'Different']), artist='Other Act')
+        single = dict(edition(songs=['Alpha']), title='Alpha')
+        for candidate in (unrelated, single):
+            self.assertEqual(compare(release(), candidate)['identity'], 'not_found')
+        group = '11111111-1111-1111-1111-111111111111'
+        self.assertEqual(compare(dict(release(), musicbrainz_release_group_id=group),
+                                 dict(single, musicbrainz_release_group_id=group))['identity'], 'uncertain')
+
+    def test_self_title_needs_track_evidence_and_same_artist(self):
+        library = dict(release(), title='The Band')
+        alias = dict(edition(), title='Self-Titled', tracks=[])
+        self.assertEqual(discover(library, [alias], search_complete=True)['status'], 'incomplete')
+        self.assertLess(candidate_score(library, dict(alias, artist='Unrelated')), SCREEN)
+        self.assertEqual(compare(library, dict(edition(), title='Self-Titled'))['identity'], 'matched')
+
+    def test_exact_contributor_requires_strong_context_and_retains_review(self):
+        candidate = dict(edition(), artist='The Band & A Rather Different Collective')
+        result = compare(release(), candidate)
+        self.assertEqual((result['identity'], result['decision']), ('matched', 'review'))
+        self.assertTrue(result['credit_review'])
+        self.assertEqual(compare(release(), dict(candidate, catalog_quality='LOSSLESS'))['decision'],
+                         'no_upgrade')
+        self.assertNotEqual(compare(release(), dict(candidate, artist='The Bands & Another Artist'))['identity'],
+                            'matched')
+        candidate['tracks'].pop()
+        self.assertNotEqual(compare(release(), candidate)['identity'], 'matched')
+
+    def test_repeated_titles_on_distinct_discs_need_layout_and_keep_warnings(self):
+        songs = ['Song', 'First Anchor', 'Song', 'Second Anchor']
+        library, candidate = release(songs), edition(songs=songs)
+        for side in (library, candidate):
+            for i, track in enumerate(side['tracks']):
+                track.update(disc=i // 2 + 1, number=i % 2 + 1)
+        candidate['tracks'][2]['version'] = 'Live'
+        result = compare(library, candidate)
+        self.assertEqual((result['matched'], result['variants'], result['decision']), (4, 1, 'review'))
+        candidate['tracks'][2]['version'] = ''
+        self.assertEqual(compare(library, candidate)['decision'], 'review')
+        candidate['tracks'][1]['title'], candidate['tracks'][3]['title'] = songs[3], songs[1]
+        self.assertEqual(compare(library, candidate)['matched'], 2)
+        self.assertEqual(compare(release(['Song', 'Song']), edition(songs=['Song', 'Song']))['matched'], 0)
+
+    def test_malformed_gap_only_allows_known_non_upgrade_below_screen(self):
+        gap = dict(id=99, artist='XYZ', title=None)
+        equal = dict(edition(), catalog_quality='LOSSLESS')
+        result = discover(release(), [gap, equal], search_complete=True)
+        self.assertEqual(result['status'], 'no_upgrade')
+        self.assertFalse(result['evidence_complete'])
+        for candidates in ([gap], [gap, edition()], [dict(gap, artist='The Band'), equal],
+                           [gap, equal, dict(edition(), id=7, tracks=[])], [{}, equal]):
+            self.assertEqual(discover(release(), candidates, search_complete=True)['status'], 'incomplete')
+        self.assertEqual(discover(release(), [gap, equal], search_complete=False)['status'], 'incomplete')
+
     def test_preflight_never_consumes_catalog_at_ceiling_or_unknown(self):
         def unexpected():
             self.fail('read catalog')

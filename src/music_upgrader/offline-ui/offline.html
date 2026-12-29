@@ -12,12 +12,16 @@
 {% if name=='confirm' %}<label><input type="checkbox" name="submitted" value="yes" required> I submitted this request outside Upgrader.</label>{% endif %}
 <button>{{ text }}</button></form>
 {% endmacro %}
-{% macro match(best,link) %}
+{% macro match(best,link,status) %}
 {% if best %}
 <p><strong>{{ best.album.title }}</strong> · {{ best.album.catalog_quality or 'Catalog quality unknown' }}</p>
+{% if best.compatibility=='unknown' %}
+<p>Complete track list unavailable. Track coverage is unverified.</p>
+{% else %}
 <p>{{ best.matched }} of {{ best.matched + best.missing }} tracks paired · {{ best.extra }} extra
-{% if best.variants or best.album_variant %} · Check recording versions{% endif %}
-{% if best.quality=='potential' %} · Potential {{ 'hi-res' if best.album.catalog_quality=='HI_RES_LOSSLESS' else 'lossless' }} upgrade{% endif %}</p>
+{% if best.compatibility=='review' or best.variants or best.album_variant %} · Check recording versions{% endif %}
+{% if status=='recommend' %} · Potential {{ 'hi-res' if best.album.catalog_quality=='HI_RES_LOSSLESS' else 'lossless' }} upgrade{% endif %}</p>
+{% endif %}
 {% if link %}<a href="{{ link[0] }}" rel="noreferrer noopener">{{ link[1] }} ↗</a>
 {% else %}<small>Tidarr links disabled offline</small>{% endif %}
 {% endif %}
@@ -36,10 +40,13 @@
 <h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {{ quality(lib) }}</p>
 <article><strong>{{ labels[d.status] }}</strong>
 <p>{{ reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>
+{% if data.results|selectattr('reason','equalto','missing_metadata')|list %}
+<small>Some editions were excluded because their metadata was incomplete.</small>
+{% endif %}
 <small>Saved evidence · {{ data.observed_at|utc }}</small>
 {% if best and d.status!='not_found' %}
-<hr>{{ match(best,link) }}
-{% if best.alignment %}
+<hr>{{ match(best,link,d.status) }}
+{% if best.alignment and best.compatibility!='unknown' %}
 <details><summary>Compare tracks</summary>
 <div class="pair"><strong>Library</strong><strong>Tidarr</strong></div>
 {% for left,right,variant in best.alignment %}
@@ -84,7 +91,7 @@
 {% if view=='watchlist' %}<div>{{ 'Newly available' if row.unread else row.status|capitalize }}
 <small>{{ labels[row.decision] }} · Due {{ row.next_check_at|utc }}</small></div>
 {% else %}<span>{{ labels[row.status] }}</span>{% endif %}</div>
-{% if row.best %}{{ match(row.best,row.link) }}{% endif %}</article>
+{% if row.best %}{{ match(row.best,row.link,row.status) }}{% endif %}</article>
 {% else %}<article>{% if view=='upgrades' %}<h2>No confirmed opportunities in this snapshot</h2>
 <p>Incomplete searches and uncertain matches stay in the library.</p><a href="/library?status=review">Review uncertain matches →</a>
 {% elif view=='watchlist' %}Open an album in <a href="/library">Library</a> to watch it.

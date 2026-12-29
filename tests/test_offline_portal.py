@@ -49,6 +49,32 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.client.post(path + '/read', data=data).status_code, 303)
         self.assertNotIn('Newly available', self.client.get('/watchlist').text)
 
+    def test_excluded_metadata_keeps_match_visible_without_claiming_absence(self):
+        unrelated = dict(id=8, artist='XYZ', title=None)
+        known = candidate(9, catalog_quality='LOSSLESS')
+        for items, label in [([unrelated, known], 'Matched · no upgrade'),
+                             ([unrelated], 'Incomplete evidence'),
+                             ([unrelated, candidate(9)], 'Incomplete evidence')]:
+            with self.subTest(label=label):
+                sid = self.save(items)
+                data = self.store.inspect(sid)
+                self.assertFalse(data['decision']['evidence_complete'])
+                self.assertIsNone(data['decision']['selected_id'])
+                page = self.client.get('/album/' + sid).text
+                self.assertIn(label, page)
+                self.assertIn('Some editions were excluded', page)
+                self.assertNotIn('Record request', page)
+                self.assertNotIn('Potential hi-res upgrade', page)
+
+    def test_unverified_self_title_does_not_claim_missing_songs(self):
+        sid = self.save([candidate(6, title='Self-Titled', tracks=[])], title='Band')
+        page = self.client.get('/album/' + sid).text
+        self.assertIn('Self-Titled', page)
+        self.assertIn('Complete track list unavailable', page)
+        self.assertNotIn('0 of 1 tracks paired', page)
+        self.assertNotIn('Compare tracks', page)
+        self.assertNotIn('Record request', page)
+
     def test_recommendation_and_handoff(self):
         sid = self.save([candidate(4)])
         page = self.client.get('/').text
