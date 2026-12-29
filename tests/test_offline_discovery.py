@@ -107,6 +107,30 @@ class OfflineDiscoveryTests(unittest.TestCase):
             self.assertEqual(r['status'], 'incomplete')
             self.assertFalse(r['evidence_complete'])
 
+    def test_known_match_precedes_uncertain_review_without_losing_variant_warning(self):
+        partial = dict(edition(songs=['Alpha', 'Beta']), id=6)
+        for title, compatibility in [('Songs', 'complete'), ('Songs (Live)', 'review')]:
+            known = dict(edition(), title=title, catalog_quality='LOSSLESS')
+            for order in ([partial, known], [known, partial]):
+                result = discover(release(), order, search_complete=True)
+                self.assertEqual((result['status'], result['selected_id']), ('no_upgrade', None))
+                first, other = result['results']
+                self.assertEqual((first['identity'], first['compatibility']), ('matched', compatibility))
+                self.assertEqual((other['identity'], other['decision']), ('uncertain', 'review'))
+
+    def test_matched_variant_with_potential_gain_still_needs_review(self):
+        equal = dict(edition(), id=6, catalog_quality='LOSSLESS')
+        variant = dict(edition(), id=7, version='Alternative Mix')
+        candidates = [equal, variant]
+        result = discover(release(), candidates, search_complete=True)
+        self.assertEqual(result['status'], 'review')
+        self.assertTrue(result['results'][0]['album_variant'])
+        candidates.append(edition())
+        self.assertEqual(discover(release(), candidates, search_complete=True)['selected_id'], 5)
+        candidates.append(dict(edition(), id=8, tracks=[]))
+        result = discover(release(), candidates, search_complete=True)
+        self.assertEqual((result['status'], result['selected_id']), ('incomplete', None))
+
     def test_rank_compatible_better_edition_over_first_hit(self):
         l = release()
         candidates = [dict(edition(), id=6, catalog_quality='LOSSLESS'), edition()]

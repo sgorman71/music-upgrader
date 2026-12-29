@@ -209,7 +209,9 @@ def discover(library, candidates, *, search_complete=None):
         complete &= result['compatibility'] != 'unknown'
         results.append(result)
     order = ('recommend', 'review', 'no_upgrade', 'not_found')
-    results.sort(key=lambda r: (order.index(r['decision']), -r['matched'], -r['score'], r['tidal_id']))
+    # A speculative review must not hide a known match with no quality gain.
+    results.sort(key=lambda r: (r['identity'] != 'matched', order.index(r['decision']),
+                                -r['matched'], -r['score'], r['tidal_id']))
     status = results[0]['decision'] if results else 'not_found'
     if search_complete is not True or not complete:
         status = 'incomplete'
