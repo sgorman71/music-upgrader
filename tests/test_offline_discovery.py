@@ -166,6 +166,27 @@ class OfflineDiscoveryTests(unittest.TestCase):
         self.assertEqual(result['decision'], 'recommend')
         self.assertEqual(l, release())
 
+    def test_bonus_track_suffix_on_either_side_keeps_original_evidence(self):
+        library = release(['Alpha', 'Beta (Bonus Track)', 'Gamma', 'Delta'])
+        candidate = edition(songs=['Alpha (BONUS TRACK)', 'Beta', 'Gamma', 'Delta', 'Extra (Bonus Track)'])
+        original = deepcopy((library, candidate))
+        result = compare(library, candidate)
+        self.assertEqual((result['matched'], result['extra'], result['variants']), (4, 1, 0))
+        self.assertEqual(result['decision'], 'recommend')
+        self.assertEqual((library, candidate), original)
+
+    def test_bonus_track_suffix_preserves_recording_warnings(self):
+        candidate = edition(songs=['Alpha (Live) (Bonus Track)', 'Beta (Bonus Track)', 'Gamma', 'Delta'])
+        candidate['tracks'][1]['version'] = 'Bonus Track - Unreleased Song 2009'
+        result = compare(release(), candidate)
+        self.assertEqual((result['matched'], result['variants'], result['decision']), (4, 2, 'review'))
+
+    def test_bonus_track_does_not_resolve_ambiguous_or_extended_labels(self):
+        for songs in (['Alpha (Bonus Track)', 'Alpha (Bonus Track)'], ['Alpha (Bonus Track 2)']):
+            candidate = edition(songs=[*songs, 'Beta', 'Gamma', 'Delta'])
+            result = compare(release(), candidate)
+            self.assertEqual((result['matched'], result['missing']), (3, 1))
+
     def test_recording_warnings_leave_song_pairs_intact(self):
         l = release(songs=['Alpha (live)', 'Beta', 'Gamma', 'Delta (remix)'])
         t = edition(songs=['Alpha (Live) [Alternative Outtake] [2022 Remaster]',

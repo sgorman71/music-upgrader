@@ -36,6 +36,8 @@ These commands run locally with Python socket events blocked. The store checks t
 
 ### Replay contract
 
+- A trailing `(Bonus Track)` on either track title can pair an otherwise unique song. Original titles and extra tracks remain intact. Recording differences such as live versions or unreleased takes still require review for a potential upgrade.
+
 - An archive import is a single transaction. Duplicate inventory or discovery album IDs, an unknown inventory reference or a conflicting catalog territory cause the batch to fail. The database can be reused after rollback.
 - Each observation includes the library file evidence, territory, available timestamps, reported search completion, effective list completion and ordered candidate references. Quality-only references have no search rank. A catalog track list may come from an earlier review or calibration. The evidence source and available dates remain attached. Older evidence cannot prove present availability.
 - At the quality ceiling, on an unavailable album or with unknown library coverage, the pipeline records a skipped search and never iterates the candidate generator. Retain the original archive for a future import if eligibility changes. Replaying a skipped observation cannot invent a negative search.

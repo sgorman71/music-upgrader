@@ -94,7 +94,8 @@ def _song(track):
     labels = {version_key(track.get('version'))} - {''}
     while match := _SUFFIX.search(title):
         label = words(next(g for g in match.groups() if g))
-        if label == 'previously unreleased song':
+        if label == 'previously unreleased song' or (
+                match[1] and match[1].strip().casefold() == 'bonus track' and title[:match.start()].strip()):
             title = title[:match.start()]
             continue
         if label in ('previously unreleased demo version', 'demo version'):
