@@ -37,6 +37,21 @@ class RuntimeTests(unittest.TestCase):
         data = {'csrf': csrf, 'password': self.password}
         self.assertEqual(client.post('/login', data=data).status_code, 303)
 
+    def test_green_icon_before_and_after_login(self):
+        client = self.client()
+        for path in ('/favicon.svg', '/favicon.ico'):
+            with client.get(path) as icon:
+                self.assertEqual(icon.status_code, 200)
+                self.assertEqual(icon.mimetype, 'image/svg+xml')
+                self.assertIn('#006747', icon.text)
+        self.assertEqual(client.get('/').status_code, 303)
+        login = client.get('/login')
+        self.login(client)
+        for response in (login, client.get('/')):
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('rel="icon" type="image/svg+xml" href="/favicon.svg"', response.text)
+            self.assertIn("img-src 'self'", response.headers['Content-Security-Policy'])
+
     def test_imported_watch_preferences_in_settings(self):
         from music_upgrader.offline_watch import set_watch_settings
         client = self.client()

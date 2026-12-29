@@ -84,3 +84,4 @@ src/music_upgrader/offline-ui/**
 !src/music_upgrader/offline-ui/offline.html
 !src/music_upgrader/offline-ui/offline-style.html
 !src/music_upgrader/offline-ui/login-v2.html
+!src/music_upgrader/offline-ui/favicon.svg

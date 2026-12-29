@@ -5,7 +5,7 @@ from pathlib import Path
 import secrets
 from urllib.parse import quote, urlsplit
 
-from flask import Flask, abort, g, redirect, render_template, request, url_for
+from flask import Flask, abort, g, redirect, render_template, request, send_file, url_for
 
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .offline_store import EvidenceStore, VERSION
@@ -76,10 +76,15 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     if configure is not None:
         configure(app)
 
+    @app.get('/favicon.ico')
+    @app.get('/favicon.svg')
+    def favicon():
+        return send_file(Path(app.root_path) / 'offline-ui' / 'favicon.svg', mimetype='image/svg+xml')
+
     @app.before_request
     def begin():
         # The sign-in form has a separate, per-session token.
-        if request.endpoint in ('login', 'health'):
+        if request.endpoint in ('login', 'health', 'favicon'):
             return
         if request.method == 'POST' and request.form.get('csrf') != token:
             abort(403)
@@ -96,7 +101,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     @app.after_request
     def secure(response):
         response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-                                 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; "
+                                 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                                  "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return response
 

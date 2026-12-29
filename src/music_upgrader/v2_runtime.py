@@ -77,7 +77,7 @@ def create_app(database, *, password_hash, session_secret, trusted_hosts=(), sea
         def authenticate():
             if request.routing_exception is not None:
                 raise request.routing_exception
-            if request.endpoint in ('health', 'ready', 'login'):
+            if request.endpoint in ('health', 'ready', 'login', 'favicon'):
                 return
             if session.get('owner') != generation:
                 if request.method not in ('GET', 'HEAD'):
