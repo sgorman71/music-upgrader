@@ -1,4 +1,5 @@
 """Saved, sequential metadata discovery. Never submits downloads or imports."""
+import hashlib
 import json
 import uuid
 import re
@@ -121,6 +122,13 @@ class AutomationService:
         from .settings import SettingsStore
         return SettingsStore(self.service).discovery()['recheck_days']
 
+    @staticmethod
+    def _baseline_token(baseline, result_json):
+        # The worker keeps this across ticks. Never pin a second copy of every
+        # album's complete track evidence just to detect changes.
+        return (baseline['succeeded_at'], baseline['content_hash'],
+                hashlib.sha256(result_json.encode()).digest())
+
     def reevaluate_library(self):
         """Refresh quality projections without changing catalog timestamps or events."""
         if not self.lidarr_sync:
@@ -133,7 +141,7 @@ class AutomationService:
             if baseline is not None:
                 if baseline['succeeded_at'] is None or baseline['error'] or now()-baseline['succeeded_at'] >= 300000:
                     continue
-                token = (baseline['succeeded_at'], baseline['content_hash'], row['result_json'])
+                token = self._baseline_token(baseline, row['result_json'])
                 key = (row['scan_id'], row['album_id'])
                 if self._projected_baselines.get(key) == token:
                     continue
@@ -182,7 +190,7 @@ class AutomationService:
                     details['reason'] = 'Rejected edition suppressed; unchanged evidence.' if rejection == 'suppressed' else 'Previous rejection evidence is incomplete; review this edition.'
                 db.execute('UPDATE discovery_items SET state=?,result_json=? WHERE scan_id=? AND album_id=?', (state,encode(details),row['scan_id'],row['album_id']))
             if key:
-                self._projected_baselines[key] = (baseline['succeeded_at'], baseline['content_hash'], encode(details))
+                self._projected_baselines[key] = self._baseline_token(baseline, encode(details))
 
     def schedule_rechecks(self):
         return self.scheduler.select_item(self)
@@ -232,9 +240,14 @@ class AutomationService:
                 db.execute('INSERT INTO discovery_scans(id,state,created_at,include_previous) VALUES(?,?,?,?)',(identifier,'running',now(),int(include_previous)))
         return self.scan(existing[0] if existing else identifier)
 
+    def latest_scan_id(self):
+        with self.service.connect() as db:
+            row = db.execute('SELECT id FROM discovery_scans ORDER BY rowid DESC LIMIT 1').fetchone()
+            return row[0] if row else None
+
     def latest_scan(self):
-        with self.service.connect() as db:row=db.execute('SELECT id FROM discovery_scans ORDER BY rowid DESC LIMIT 1').fetchone()
-        return self.scan(row[0]) if row else None
+        identifier = self.latest_scan_id()
+        return self.scan(identifier) if identifier is not None else None
 
     def resume_scan(self, identifier):
         if not self.scan(identifier):raise PlanningError('Scan not found',404)
@@ -332,8 +345,11 @@ class AutomationService:
         BacklogService(self.service, self.planning.country).project(result)
         return result
 
-    def view_scan(self, identifier, quality='all', codec='all', bits='all', rate='all', sort='artist', direction='asc', check_status='all', checked='all', checked_from='', checked_to='', local_dates=False):
-        scan = self.scan(identifier)
+    def view_scan(self, identifier, quality='all', codec='all', bits='all', rate='all', sort='artist', direction='asc', check_status='all', checked='all', checked_from='', checked_to='', local_dates=False, *, snapshot=None):
+        # Reuse the same request-local projection for selection, filtering and sorting.
+        scan = snapshot if snapshot is not None else self.scan(identifier)
+        if scan is not None and scan['id'] != identifier:
+            raise ValueError('Scan snapshot does not match the requested scan')
         if not scan:
             raise PlanningError('Scan not found', 404)
         def boundary(value, end=False):
@@ -460,7 +476,7 @@ class AutomationService:
 
     def tick(self):
         self.policy.maintenance()
-        if self.lidarr_sync and not self.latest_scan():
+        if self.lidarr_sync and self.latest_scan_id() is None:
             self.start_scan()
         self.refresh_inventory()
         self.reopen_completed()

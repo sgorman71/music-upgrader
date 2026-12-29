@@ -24,6 +24,10 @@ Keep the previous image, manifest and matching pre-upgrade state. Stop the coord
 
 Check the Upgrades queue, saved search, active plans, watchlist, History and System health with an existing session. Compare decision and review counts with saved records. The browser theme defaults to Dark unless a preference exists. Do not start a catalog check, download or import to test navigation. A complete transfer alone does not mean the audio passed verification.
 
+The coordinator prepares one full saved-scan view at a time. Other scan requests may briefly queue while it loads the evidence and encodes each album. The API still returns all matching albums in one JSON response. For large-library checks, read the response in chunks and measure the container's peak memory and restart count. Run any client that decodes the entire response outside the coordinator's memory limit.
+
+Before releasing changes to scan handling, exercise concurrent read-only requests against an isolated copy of representative data under the target memory limit. Include Upgrades, System health, Candidates and the full scans API. Confirm the response contents and check for out-of-memory events even if the container reports healthy afterward.
+
 ## Maintenance
 
 - Keep requirements.lock aligned with pyproject.toml and preserve dependency hashes and Docker build pins. Run `scripts/check.sh`, `python3 scripts/check-docs.py` and both README smoke checks. No separate linter/typechecker is configured.

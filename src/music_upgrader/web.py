@@ -4,6 +4,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 from functools import wraps
+from threading import Lock
 from contextlib import nullcontext
 from flask import g, Flask, request, jsonify, make_response, render_template_string, render_template, redirect
 from werkzeug.security import check_password_hash
@@ -320,8 +321,22 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
     def index():
         return redirect('/upgrades')
 
+    # A saved scan can expand to tens of MiB of Python objects. Waitress
+    # runs four request threads in the same container as the discovery worker.
+    # Only one needs to hydrate and render a scan at a time. Release the lock
+    # before WSGI sends the result so slow clients never block the next scan.
+    scan_lock = Lock()
+
+    def protected_scan(fn):
+        @protected
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            with scan_lock:
+                return fn(*args, **kwargs)
+        return wrapped
+
     @app.get('/upgrades')
-    @protected
+    @protected_scan
     def upgrades_page():
         from .upgrade_queue import queue_view
         queue = queue_view(service, selected_scan(), planning.country, imports is not None,
@@ -355,7 +370,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
                  ('check_status','all'),('checked','all'),('checked_from',''),('checked_to','')]} | {'local_dates': not request.path.startswith('/api/')}
 
     @app.get('/status')
-    @protected
+    @protected_scan
     def status_page():
         auto = automation_service()
         scan = auto.latest_scan()
@@ -375,7 +390,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         return page('status.html', watch_counts=counts, watch_labels=watchlist.LABELS, scan_id=scan['id'] if scan else None, coverage=coverage, activity=activity, metrics=metrics, lidarr=lidarr)
 
     @app.get('/candidates')
-    @protected
+    @protected_scan
     def candidates_page():
         from .upgrade_queue import selectable
         from urllib.parse import urlencode
@@ -383,7 +398,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         eligible = []
         if scan:
             eligible = [item['album_id'] for item in scan['items'] if selectable(item)]
-            scan = automation_service().view_scan(scan['id'], **candidate_filters())
+            scan = automation_service().view_scan(scan['id'], snapshot=scan, **candidate_filters())
             query = request.args.get('query', '').strip().casefold()
             if query:
                 scan['items'] = [item for item in scan['items'] if query in
@@ -393,7 +408,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
                     inventory_progress=scan['progress'] if scan else automation_service().inventory_status())
 
     @app.get('/candidates/<scan_id>/albums/<int:album_id>')
-    @protected
+    @protected_scan
     def candidate_album(scan_id, album_id):
         from urllib.parse import urlencode
         from .upgrade_queue import estimate, quality, selectable
@@ -424,7 +439,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
                     existing=quality(library.get('files', [])), target=estimate(tidal), tidal=tidal)
 
     @app.post('/candidates/<scan_id>/selection')
-    @protected
+    @protected_scan
     def candidate_selection(scan_id):
         from .upgrade_queue import selected_items, selectable
         from urllib.parse import urlencode
@@ -443,7 +458,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         return [int(value) for value in values]
 
     @app.post('/candidates/<scan_id>/backlog/preview')
-    @protected
+    @protected_scan
     def backlog_preview_form(scan_id):
         selected_scan(scan_id)
         if request.form.get('scope') == 'all':
@@ -453,7 +468,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         return page('backlog-preview.html', preview=preview)
 
     @app.post('/candidates/<scan_id>/backlog/resolve')
-    @protected
+    @protected_scan
     def backlog_resolve_form(scan_id):
         selected_scan(scan_id)
         result = backlog_service().resolve(scan_id, request.form.get('token'),
@@ -461,7 +476,7 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         return redirect('/candidates?scan_id=' + scan_id + '&show=resolved&batch_id=' + result['batch_id'])
 
     @app.post('/candidates/<scan_id>/backlog/undo')
-    @protected
+    @protected_scan
     def backlog_undo_form(scan_id):
         selected_scan(scan_id)
         result = backlog_service().undo(scan_id, request.form.get('batch_id'))
@@ -470,41 +485,41 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
             'undone': result['undone_count'], 'unchanged': result['skipped_count']}))
 
     @app.post('/api/v1/candidates/scans/<scan_id>/backlog/preview')
-    @protected
+    @protected_scan
     def backlog_preview_api(scan_id):
         selected_scan(scan_id)
         data = payload(['album_ids', 'bucket'])
         return jsonify(backlog_service().preview(scan_id, album_ids=data.get('album_ids'), bucket=data.get('bucket')))
 
     @app.post('/api/v1/candidates/scans/<scan_id>/backlog/resolve')
-    @protected
+    @protected_scan
     def backlog_resolve_api(scan_id):
         selected_scan(scan_id)
         data = payload(['token', 'album_ids', 'decision'])
         return jsonify(backlog_service().resolve(scan_id, data.get('token'), data.get('album_ids'), data.get('decision', 'recommended')))
 
     @app.post('/api/v1/candidates/scans/<scan_id>/backlog/undo')
-    @protected
+    @protected_scan
     def backlog_undo_api(scan_id):
         selected_scan(scan_id)
         data = payload(['batch_id'])
         return jsonify(backlog_service().undo(scan_id, data.get('batch_id')))
 
     @app.post('/candidates/scan')
-    @protected
+    @protected_scan
     def start_candidate_scan():
         scan = automation_service().start_scan(include_previous=request.form.get('include_previous') == 'on')
         return redirect('/candidates?scan_id=' + scan['id'])
 
     @app.post('/candidates/<scan_id>/resume')
-    @protected
+    @protected_scan
     def resume_candidate_scan(scan_id):
         selected_scan(scan_id)
         automation_service().resume_scan(scan_id)
         return redirect('/candidates?scan_id=' + scan_id)
 
     @app.post('/candidates/<scan_id>/retry')
-    @protected
+    @protected_scan
     def retry_candidates_form(scan_id):
         values = request.form.getlist('album_ids')
         if not all(value.isdecimal() for value in values):
@@ -512,14 +527,41 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         automation_service().retry_selected(scan_id, [int(value) for value in values])
         return redirect('/candidates?scan_id=' + scan_id + '&show=all&check_status=failed')
 
+    def scan_response(scan):
+        """Encode one album at a time, preserving the JSON object and its key order."""
+        if scan is None:
+            return jsonify(None)
+
+        def encode(value):
+            return app.json.dumps(value, separators=(',', ':')).encode()
+
+        # WSGI can send these chunks directly. Avoid one huge JSON string, a
+        # second UTF-8 copy and retaining decoded evidence during network I/O.
+        chunks = [b'{']
+        for index, key in enumerate(sorted(scan)):
+            if index:
+                chunks.append(b',')
+            chunks.extend((encode(key), b':'))
+            if key != 'items':
+                chunks.append(encode(scan[key]))
+                continue
+            chunks.append(b'[')
+            for position, item in enumerate(scan[key]):
+                if position:
+                    chunks.append(b',')
+                chunks.append(encode(item))
+            chunks.append(b']')
+        chunks.append(b'}\n')
+        return app.response_class(chunks, mimetype=app.json.mimetype)
+
     @app.post('/api/v1/candidates/scans/<scan_id>/retry')
-    @protected
+    @protected_scan
     def retry_candidates_api(scan_id):
         data = payload(['album_ids'])
-        return jsonify(automation_service().retry_selected(scan_id, data.get('album_ids', [])))
+        return scan_response(automation_service().retry_selected(scan_id, data.get('album_ids', [])))
 
     @app.post('/candidates/<scan_id>/plans')
-    @protected
+    @protected_scan
     def candidate_plan(scan_id):
         from .upgrade_queue import selected_items
         items = selected_items(selected_scan(scan_id), request.form.getlist('album_ids'), for_plan=True)
@@ -527,31 +569,31 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         return redirect('/plans/' + plan['id'])
 
     @app.route('/api/v1/candidates/scans', methods=['GET', 'POST'])
-    @protected
+    @protected_scan
     def candidate_scans_api():
         if request.method == 'GET':
             scan = selected_scan()
-            return jsonify(automation_service().view_scan(scan['id'], **candidate_filters()) if scan else None)
+            return scan_response(automation_service().view_scan(scan['id'], snapshot=scan, **candidate_filters()) if scan else None)
         data = payload(['include_previous'])
         if type(data.get('include_previous', False)) is not bool:
             raise PlanningError('include_previous must be true or false')
-        return jsonify(automation_service().start_scan(include_previous=data.get('include_previous', False))), 201
+        return scan_response(automation_service().start_scan(include_previous=data.get('include_previous', False))), 201
 
     @app.get('/api/v1/candidates/scans/<scan_id>')
-    @protected
+    @protected_scan
     def candidate_scan_api(scan_id):
-        selected_scan(scan_id)
-        return jsonify(automation_service().view_scan(scan_id, **candidate_filters()))
+        scan = selected_scan(scan_id)
+        return scan_response(automation_service().view_scan(scan_id, snapshot=scan, **candidate_filters()))
 
     @app.post('/api/v1/candidates/scans/<scan_id>/resume')
-    @protected
+    @protected_scan
     def candidate_resume_api(scan_id):
         payload([])
         selected_scan(scan_id)
-        return jsonify(automation_service().resume_scan(scan_id))
+        return scan_response(automation_service().resume_scan(scan_id))
 
     @app.post('/api/v1/candidates/scans/<scan_id>/plans')
-    @protected
+    @protected_scan
     def candidate_plan_api(scan_id):
         data = payload(['album_ids'])
         selected_scan(scan_id)
