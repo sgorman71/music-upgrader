@@ -164,7 +164,7 @@ def tidal_request_url(album, territory):
         'prefill_What sort of content is missing?': 'Album',
         'prefill_Who is the artist?': album.get('artist'),
         'prefill_What is the album or track name?': album.get('title'),
-        'prefill_Where do you live (country)?': 'United States' if territory == 'US' else territory,
+        'prefill_Where do you live (country)?': 'United States of America' if territory == 'US' else territory,
     }
     year = str(album.get('release_date') or '').split('-')[0]
     if len(year) == 4 and year.isdecimal() and year != '0000':

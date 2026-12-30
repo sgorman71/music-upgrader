@@ -118,7 +118,7 @@ class PortalTests(unittest.TestCase):
                 'prefill_What sort of content is missing?': ['Album'],
                 'prefill_Who is the artist?': ['Band'],
                 'prefill_What is the album or track name?': ['Volume One & Two + É'],
-                'prefill_Where do you live (country)?': ['United States']})
+                'prefill_Where do you live (country)?': ['United States of America']})
             if path == '/review/missing':
                 self.assertIn('2 remaining', page)
         dated = self.save(id=6, release_date='1991-03-01', artist='A & B')
