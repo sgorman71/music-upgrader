@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import random
+import re
 import sqlite3
 import time
 
 from .adapters import AdapterError, LidarrClient, MetadataRateLimited, TidarrCatalogClient, positive_id
+from .track_matching import track_key
 from .metadata import contiguous, reported, rows, summary, text, track, unique_tracks
 from .offline_discovery import compare, eligibility, _usable
 from .offline_store import EvidenceStore, VERSION, _album
@@ -55,6 +57,9 @@ def initialize_sync(store):
         db.execute("""CREATE TABLE IF NOT EXISTS upgrade_verifications(
             snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id),
             previous_id TEXT NOT NULL REFERENCES snapshots(id), verified_at INTEGER NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS verification_omissions(
+            snapshot_id TEXT PRIMARY KEY REFERENCES upgrade_verifications(snapshot_id),
+            titles TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS sync_state(
             id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL DEFAULT 1,
             lidarr_used INTEGER NOT NULL DEFAULT 0, tidarr_used INTEGER NOT NULL DEFAULT 0,
@@ -435,6 +440,37 @@ def _higher_sample_rate(previous, current):
     return min(f['sample_rate_hz'] for f in new) > max(f['sample_rate_hz'] for f in old)
 
 
+def _accepted_files(lib, edition):
+    """Use the imported subset only when it accounts for the entire accepted edition."""
+    tracks = lib['tracks']
+    expected = edition.get('tracks') or []
+    present = [t for t in tracks if t.get('has_file') and t.get('file_id')]
+    missing = [t for t in tracks if not t.get('has_file') and not t.get('file_id')]
+    if (not lib['complete'] or lib.get('track_count') != len(tracks)
+            or len(present) + len(missing) != len(tracks)
+            or not _usable(edition, expected) or len(expected) != len(present)):
+        return None, []
+
+    def titles(items):
+        return sorted(track_key(re.sub(r'^mt[.]?\s+', 'mount ', t.get('title') or '', flags=re.I))
+                      for t in items)
+
+    keys = titles(expected)
+    if not all(keys) or keys != titles(present):
+        return None, []
+    if not missing:
+        return lib, []
+    # Close numbering gaps in the saved edition only. Preserve Lidarr file IDs.
+    imported = []
+    discs = {}
+    for t in sorted(present, key=lambda t: (t['disc'], t['number'])):
+        disc, number = discs.get(t['disc'], (len(discs) + 1, 0))
+        discs[t['disc']] = disc, number + 1
+        imported.append(dict(t, disc=disc, number=number + 1))
+    return dict(lib, tracks=imported, track_count=len(imported), disc_count=len(discs)), [
+        t.get('title') or 'Untitled track' for t in missing]
+
+
 def verify_upgrade(store, config, sid, client):
     """Verify fresh Lidarr metadata only. Never touch the catalog or audio files."""
     db = store._db
@@ -442,8 +478,10 @@ def verify_upgrade(store, config, sid, client):
     old = data['library']
     aid, country = old['id'], data['territory']
     key = aid, country
+    state = choices(store, data)
+    offer = state['upgrade']
     if (country != config.territory.upper() or latest_id(store, sid) != sid
-            or not choices(store, data)['upgrade']):
+            or not offer):
         raise KeyError('Stale upgrade')
 
     def read(fetch):
@@ -466,6 +504,11 @@ def verify_upgrade(store, config, sid, client):
     lib['tracks'] = _track_list(read(client.tracks), aid)
     lib['files'] = _files(read(client.track_files), aid)
     lib['complete'] = contiguous(lib['tracks'], lib.get('disc_count'))
+    omitted = []
+    if offer.get('accepted') or offer.get('manual'):
+        lib, omitted = _accepted_files(lib, offer['album'])
+        if lib is None:
+            return sid, 'incomplete'
     gate = eligibility(lib)
     if gate not in ('ceiling', 'eligible') or not lib.get('title') or not lib.get('track_count'):
         return sid, 'incomplete'
@@ -487,7 +530,8 @@ def verify_upgrade(store, config, sid, client):
         if not db.execute('UPDATE sync_queue SET fingerprint=? WHERE album_id=? AND territory=?',
                           (_fingerprint(record), *key)).rowcount:
             raise KeyError('Inventory changed')
-        if (latest_id(store, sid) != sid or not choices(store, data)['upgrade']
+        current = choices(store, data)
+        if (latest_id(store, sid) != sid or current['revision'] != state['revision'] or not current['upgrade']
                 or manual_preview(db, key)):
             raise KeyError('Stale upgrade')
         meta = {} if ceiling else {k: data.get(k) for k in
@@ -502,6 +546,8 @@ def verify_upgrade(store, config, sid, client):
         db.execute('UPDATE sync_jobs SET snapshot=?,lossy=0 WHERE album_id=? AND territory=?', (new, *key))
         db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?', key)
         db.execute('INSERT INTO upgrade_verifications VALUES (?,?,?)', (new, sid, now))
+        if omitted:
+            db.execute('INSERT INTO verification_omissions VALUES (?,?)', (new, json.dumps(omitted)))
         Watchlist(store).refresh()
     return new, 'verified'
 

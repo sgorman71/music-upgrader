@@ -513,13 +513,14 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         verifications = []
         if cfg and cfg.enabled:
             records = g.store._db.execute("""
-                SELECT v.snapshot_id,v.verified_at,b.metadata,a.metadata
-                FROM upgrade_verifications v
+                SELECT v.snapshot_id,v.verified_at,b.metadata,a.metadata,o.titles
+                FROM upgrade_verifications v LEFT JOIN verification_omissions o ON o.snapshot_id=v.snapshot_id
                 JOIN snapshots s ON s.id=v.snapshot_id JOIN albums a ON a.digest=s.library
                 JOIN snapshots prior ON prior.id=v.previous_id JOIN albums b ON b.digest=prior.library
                 WHERE s.album_id=? AND s.territory=? ORDER BY v.verified_at DESC""", key)
             verifications = [dict(sid=result, at=at, previous=quality(json.loads(before)),
-                                  current=quality(json.loads(after))) for result, at, before, after in records]
+                                  current=quality(json.loads(after)), omitted=json.loads(titles or '[]'))
+                             for result, at, before, after, titles in records]
         saved = comparison(data) if not state['rejected'] else None
         return render_template('offline.html', view='album', verifications=verifications,
                                saved=saved, preview=preview, manual_review=bool(followup),

@@ -163,6 +163,7 @@
 <article role="status"><h2>Upgrade verified ✓</h2>
 <p>{{ verified.previous }} → {{ quality(lib) }} · All {{ lib.tracks|length }} tracks verified in Lidarr.</p>
 {% if d.status=='ceiling' %}<p>No further upgrade searches until the library changes.</p>{% endif %}
+{% if verified.omitted %}<p class="notice">Warning · Omitted from the accepted edition: {{ verified.omitted|join(', ') }}</p>{% endif %}
 <small>{{ verified.at|local_time }}</small></article>
 {% endif %}
 {% set issue={'unchanged':'Lidarr does not show a higher quality yet. Wait for import to finish, then retry.',
@@ -262,7 +263,7 @@
 {% if d.eligible_at %}<small>Next check eligible · {{ d.eligible_at|local_time }}</small>
 {% elif d.next_step and d.status in ('coverage','unknown','pending','incomplete','edition','not_found') %}<small>{{ followup(d) }}</small>{% endif %}
 {% if state.history or verifications %}<details open><summary>Decision history</summary>
-{% for item in verifications %}<p>Verified in Lidarr · {{ item.previous }} → {{ item.current }} · {{ item.at|local_time }}</p>{% endfor %}
+{% for item in verifications %}<p>Verified in Lidarr · {{ item.previous }} → {{ item.current }} · {{ item.at|local_time }}{% if item.omitted %} · Omitted tracks: {{ item.omitted|join(', ') }}{% endif %}</p>{% endfor %}
 {% for item in state.history %}<div class="line"><span>{{ {'keep':'Kept current files','accept':'Edition accepted','reject':'Different recording','skip':'Skipped for 7 days','undo':'Decision undone'}[item.action] }} · {{ item.created_at|local_time if item.created_at else 'Imported preference' }}{% if item.until_ms %} · Until {{ item.until_ms|local_time }}{% endif %}</span>
 {% if item.active %}{{ decide(d.snapshot_id,state.revision,'undo',item.id,'Undo') }}{% endif %}</div>{% endfor %}</details>{% endif %}
 </article>

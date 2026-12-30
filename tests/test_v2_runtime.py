@@ -25,7 +25,7 @@ class RuntimeTests(unittest.TestCase):
                              session_secret=secrets.token_urlsafe(48))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Network')))
 
-    def verification(self, lossy=False):
+    def verification(self, lossy=False, accepted=False):
         from music_upgrader.v2_sync import SyncConfig
         from test_v2_sync import fixtures
         config = SyncConfig('https://library.invalid', 'https://catalog.invalid', 'fixture',
@@ -36,8 +36,18 @@ class RuntimeTests(unittest.TestCase):
         lib = library()
         if lossy:
             lib['files'][0].update(codec='MP3', bits=None)
-        sid = store.ingest(lib, [candidate(9, catalog_quality='LOSSLESS' if lossy else 'HI_RES_LOSSLESS')],
+        edition = candidate(9, catalog_quality='LOSSLESS' if lossy else 'HI_RES_LOSSLESS')
+        if accepted:
+            for n, title in enumerate(['Mount Pilot', 'Three', 'Four', 'Bonus'], 2):
+                lib['tracks'].append(dict(lib['tracks'][0], title=title, number=n, file_id=n+5))
+                lib['files'].append(dict(lib['files'][0], id=n+5))
+                if title != 'Bonus':
+                    edition['tracks'].append(dict(edition['tracks'][0], title=title, number=n))
+        sid = store.ingest(lib, [edition],
                            territory='US', search_complete=True)['snapshot_id']
+        if accepted:
+            from music_upgrader.offline_choices import choose, choices
+            choose(store, sid, 'accept', 9, choices(store, store.inspect(sid))['revision'])
         db = store._db
         db.execute("INSERT INTO sync_queue VALUES (1,'US','old',42)")
         db.execute("INSERT INTO sync_jobs(album_id,territory,snapshot) VALUES (1,'US',?)", (sid,))
@@ -73,6 +83,26 @@ class RuntimeTests(unittest.TestCase):
         api.album.assert_called_once_with(1)
         self.assertEqual(db.execute('SELECT lidarr_used,tidarr_used FROM sync_state').fetchone(), (3, 0))
         self.assertEqual(db.execute('SELECT count(*) FROM upgrade_verifications').fetchone()[0], 1)
+
+    def test_verify_accepted_edition_with_gap(self):
+        client, db, api, verify = self.verification(lossy=True, accepted=True)
+        api.album.return_value['statistics'].update(trackCount=5, trackFileCount=4)
+        tracks, files = api.tracks.return_value, api.track_files.return_value
+        for n, title in enumerate(['Mt Pilot', 'Bonus', 'Three', 'Wrong'], 2):
+            tracks.append(dict(tracks[0], title=title, id=n+10, trackNumber=n,
+                               hasFile=n != 3, trackFileId=n+4 if n != 3 else 0))
+            if n != 3:
+                files.append(dict(files[0], id=n+4))
+        self.assertIn('Retry verification', verify())
+        tracks[-1].update(title='Four', trackFileId=4)
+        self.assertIn('Retry verification', verify())
+        tracks[-1]['trackFileId'] = 9
+        page = verify()
+        self.assertIn('All 4 tracks verified', page)
+        self.assertIn('Omitted from the accepted edition: Bonus', page)
+        self.assertIn('Omitted tracks: Bonus', page)
+        self.assertNotIn('Verify Upgrade', client.get('/').text)
+        self.assertEqual(db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0], 0)
 
     def test_verify_lossy_to_cd_reschedules(self):
         from music_upgrader.v2_sync import DAY
