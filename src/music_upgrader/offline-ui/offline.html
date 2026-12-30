@@ -27,16 +27,25 @@
 {% macro controls(sid,revision,best,kind) %}
 <div class="actions">
 {% if kind=='review' %}
-{{ decide(sid, revision,'accept',best.tidal_id,'Accept edition') }}
-{{ decide(sid, revision,'reject',best.tidal_id,'Different recording') }}
-{{ decide(sid, revision,'skip',best.tidal_id,'Skip for 7 days') }}
-{% else %}{{ decide(sid, revision,'keep',best.tidal_id,'Keep my copy') }}{% endif %}
+{{ decide(sid, revision,'accept',best.tidal_id,'Use Tidarr Edition') }}
+{{ decide(sid, revision,'reject',best.tidal_id,'Wrong Match') }}
+{{ decide(sid, revision,'skip',best.tidal_id,'Keep Mine & Defer') }}
+{% else %}{{ decide(sid, revision,'keep',best.tidal_id,'Keep Mine & Defer') }}{% endif %}
 </div>
 {% endmacro %}
 {% macro tier(best) -%}
 {{ {'HIGH':'Lossy (HIGH)','LOW':'Lossy (LOW)','HI_RES_LOSSLESS':'Hi-Res lossless','LOSSLESS':'Lossless'}.get(best.catalog_tier,'Catalog quality unverified') }}
 {%- endmacro %}
+{% macro quality_pair(lib, best) %}
+<div class="pair">
+<div><small>Your copy</small><strong>{{ quality(lib) }}</strong><small>{{ lib.tracks|length }} tracks</small></div>
+<div><small>Tidarr · {{ best.album.title }}</small><strong>{{ tier(best) }}</strong>
+<small>{{ best.album.tracks|length }} tracks · {% if best.catalog_tier=='HI_RES_LOSSLESS' %}Potential 24-bit FLAC{% elif best.catalog_tier=='LOSSLESS' %}24-bit unconfirmed{% else %}Catalog estimate{% endif %}</small></div>
+</div>
+<p>{{ {'potential':'Potential quality upgrade', 'none':'No quality improvement indicated'}.get(best.quality,'Quality comparison uncertain') }}{% if best.missing %} · <strong>{{ best.missing }} of your tracks are missing from this edition.</strong>{% endif %}</p>
+{% endmacro %}
 {% macro compare(lib,best,review=false) %}
+{% if view=='album' %}{{ quality_pair(lib,best) }}{% endif %}
 {% if best.alignment and best.compatibility!='unknown' %}
 {% if review %}
 <p>Is this the recording you want? Accepting confirms the edition only.</p>
@@ -115,7 +124,7 @@
 <li>Use No Match Found &amp; Next only after a successful search found no plausible edition. Use Skip for uncertainty. Stop on sign-in, errors, throttling or end of pass. Never start another pass automatically.</li>
 <li>Do not download, request music, change settings or edit the library. Report totals for submitted, unmatched and skipped albums and any blocker.</li>
 </ol></details>
-{% set notices={'lookup':'Comparison queued.', 'absent':'No match recorded. Automatic discovery continues.', 'skip':'Skipped until the next pass.', 'changed':'The queue changed. Check the current album before continuing.', 'invalid':'Enter a Tidal or Tidarr album URL or numeric ID.'} %}
+{% set notices={'lookup':'Comparison queued.', 'absent':'No match recorded. Automatic discovery continues.', 'skip':'Deferred for 30–60 days.', 'changed':'The queue changed. Check the current album before continuing.', 'invalid':'Enter a Tidal or Tidarr album URL or numeric ID.'} %}
 {% if request.args.get('result') in notices %}<p role="status">{{ notices[request.args.result] }}</p>{% endif %}
 {% if item %}
 {% set lib=item.library %}
@@ -132,7 +141,7 @@
 <button class="secondary" name="action" value="absent" formnovalidate>No Match Found &amp; Next</button>
 <button class="secondary" name="action" value="skip" formnovalidate>Skip</button></div>
 </form>
-<small>No Match Found keeps routine checks enabled. Skip moves this album to the back for another pass.</small>
+<small>No Match Found keeps routine checks enabled. Skip defers this album for 30–60 days.</small>
 </article>
 {% else %}
 <article><h2>End of pass</h2><p>No more eligible albums in this pass. New V2 searches will add albums automatically.</p>
@@ -172,7 +181,7 @@
 <form method="post" action="{{ url_for('manual',sid=d.snapshot_id) }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="token" value="{{ preview.token if preview else '' }}">
-{% if preview and preview.state=='ready' %}<button name="action" value="confirmed">Confirm match</button>{% endif %}
+{% if preview and preview.state=='ready' %}<button name="action" value="confirmed">Use Tidarr Edition</button><button class="secondary" name="action" value="defer">Keep Mine &amp; Defer</button><button class="secondary" name="action" value="wrong">Wrong Match</button>{% endif %}
 {% if preview and preview.state=='failed' %}<input type="hidden" name="album" value="{{ preview.tid }}"><button name="action" value="lookup">Retry comparison</button>{% endif %}
 {% if preview %}<button class="secondary" name="action" value="cancel">Cancel comparison</button>
 {% else %}
@@ -211,9 +220,20 @@
 {% else %}
 <h2>{{ 'No action needed' if d.status in ('review','recommend') else outcome(d.status,d.reason) }}</h2>
 {% if d.status not in ('review','recommend') %}<p>{{ d.explanation or reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>{% endif %}
-{% if d.next_step %}<p>{{ followup(d) }}</p>{% endif %}
-{% if best and d.status not in ('not_found','review','recommend') %}
+
+{% if state.deferred %}<p role="status">Keeping your copy. Deferred until {{ state.deferred|local_time }}.</p>
+{% elif state.rejected %}<p>Edition rejected. Automatic searches will continue.</p>{% endif %}
+{% if best and not state.rejected and (saved or d.status not in ('not_found','review','recommend')) %}
 {{ match(best,none,d.status) }}{{ compare(lib,best) }}
+{% if saved and not preview and not state.deferred and data.manual!='confirmed' and d.status not in ('ceiling','unavailable') %}
+<div class="actions">
+<form method="post" action="{{ url_for('manual',sid=d.snapshot_id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="album" value="{{ saved.tidal_id }}">
+<button name="action" value="use">Use Tidarr Edition</button>
+<button class="secondary" name="action" value="defer">Keep Mine &amp; Defer</button></form>
+{{ decide(d.snapshot_id,state.revision,'reject',saved.tidal_id,'Wrong Match') }}</div>
+<small>Choosing this edition saves the match only. Nothing downloads. Keeping your copy defers review for 30–60 days.</small>
+{% endif %}
 {% endif %}
 {% endif %}
 {% if data.results|selectattr('reason','equalto','missing_metadata')|list %}
@@ -221,6 +241,8 @@
 {% if d.status=='no_upgrade' and data.results|selectattr('compatibility','defined')|selectattr('compatibility','equalto','unknown')|list %}
 <small>Some other editions lack track lists. Their saved metadata showed no further candidates.</small>{% endif %}
 <small>Checked · {{ data.observed_at|local_time }}</small>
+{% if d.eligible_at %}<small>Next check eligible · {{ d.eligible_at|local_time }}</small>
+{% elif d.next_step and d.status in ('coverage','unknown','pending','incomplete','edition','not_found') %}<small>{{ followup(d) }}</small>{% endif %}
 {% if state.history %}<details open><summary>Decision history</summary>
 {% for item in state.history %}<div class="line"><span>{{ {'keep':'Kept current files','accept':'Edition accepted','reject':'Different recording','skip':'Skipped for 7 days','undo':'Decision undone'}[item.action] }} · {{ item.created_at|local_time if item.created_at else 'Imported preference' }}{% if item.until_ms %} · Until {{ item.until_ms|local_time }}{% endif %}</span>
 {% if item.active %}{{ decide(d.snapshot_id,state.revision,'undo',item.id,'Undo') }}{% endif %}</div>{% endfor %}</details>{% endif %}
@@ -252,7 +274,7 @@
 <p>{{ 'Paused' if sync.paused else sync.state|replace('_',' ')|capitalize }} · Last sync {{ sync.last_sync|local_time }}</p>
 {% if sync.state in ('batch_wait','cooldown') %}<p>Next Tidarr check · {{ [sync.batch_until,sync.until_ms]|max|local_time }}</p>{% endif %}
 {% if sync.albums_per_batch %}<p>Tidarr checks · {{ sync.request_spacing_seconds }} seconds apart · Up to {{ sync.albums_per_batch }} albums or {{ sync.requests_per_batch }} requests per batch</p>
-<p>Between batches · {{ sync.wait_min_minutes }}–{{ sync.wait_max_minutes }} minutes · Recheck after {{ sync.recheck_days }} days</p>{% endif %}
+<p>Between batches · {{ sync.wait_min_minutes }}–{{ sync.wait_max_minutes }} minutes · Routine rechecks after 30–60 days</p>{% endif %}
 <p>Lidarr · {{ sync.prepared }} albums prepared for Tidarr</p>
 <p>Requests used{{ " in 24 hours" if sync.rolling_24h }} · Lidarr {{ sync.lidarr_used }} (unlimited) · Tidarr {{ sync.tidarr_used }} of {{ sync.tidarr_limit }}</p>
 {% if sync.manual_reserve %}<p>Background discovery · {{ sync.background_used }} of {{ sync.tidarr_limit - sync.manual_reserve }} reads<br>

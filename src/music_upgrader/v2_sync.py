@@ -16,7 +16,8 @@ from .offline_store import EvidenceStore, VERSION, _album
 from .policy import LOSSY
 from .offline_watch import Watchlist, LATEST_SQL
 from .v2_catalog import collect, _edition
-from .offline_choices import initialize_manual, manual_choice, manual_exception, manual_preview
+from .offline_choices import (comparison, initialize_manual, manual_choice, manual_exception,
+                              manual_preview, recheck_interval, schedule)
 
 HOUR = 3600000
 DAY = 24 * HOUR
@@ -115,6 +116,43 @@ def initialize_sync(store):
                 if label == 'incomplete' and not watching:
                     db.execute('UPDATE sync_queue SET due=min(due,?) WHERE territory=? AND album_id=? AND due<>?',
                                (queued, territory, aid, WAIT_FOR_CHANGE))
+
+
+def _queue_imports(db, country, now):
+    # Migrated libraries also contain imports without a V1 owner decision.
+    # A current job without a snapshot has never completed its V2 pass.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='v1_backlog'").fetchone():
+        db.execute(f"""UPDATE sync_queue SET due=? WHERE territory=? AND due>? AND due<>?
+            AND album_id IN (SELECT s.album_id FROM ({LATEST_SQL}) s
+                JOIN sync_jobs j ON j.album_id=s.album_id AND j.territory=s.territory
+                WHERE s.territory=? AND j.snapshot IS NULL AND coalesce(j.retry,0)=0
+                AND NOT EXISTS (SELECT 1 FROM review_deferrals h WHERE h.snapshot_id=s.id))""", (now, country, now, WAIT_FOR_CHANGE, country))
+
+
+def _meaningful(store, result):
+    if result['status'] != 'incomplete':
+        return result['status'] in ('review', 'recommend', 'no_upgrade', 'not_found')
+    row = comparison(store.inspect(result['snapshot_id']))
+    return bool(row and row.get('quality') in ('potential', 'none'))
+
+
+def _stagger_existing(store, country, now):
+    db = store._db
+    with store.atomic():
+        db.execute('CREATE TABLE IF NOT EXISTS sync_stagger(territory TEXT PRIMARY KEY)')
+        if not db.execute('INSERT OR IGNORE INTO sync_stagger VALUES(?)', (country,)).rowcount:
+            return
+        _queue_imports(db, country, now)
+        for row in list(_work(db, country)):
+            if (not row['id'] or row['snapshot'] != row['id'] or row['next_check_at']
+                    or row['due'] in (WAIT_FOR_CHANGE, PRIORITY_RECHECK) or row['held']
+                    or row['reason'] == 'Lookup failed'):
+                continue
+            result = json.loads(row['outcome'] or '{}')
+            if result and _meaningful(store, result):
+                checked = store.inspect(row['id']).get('observed_at')
+                if checked:
+                    schedule(db, (row['album_id'], country), checked + recheck_interval())
 
 
 def queue_edition_rechecks(store, country):
@@ -391,6 +429,7 @@ class Scheduler:
         if config.enabled:
             with store.atomic():
                 _budget_mode(self.db, config, self.now())
+            _stagger_existing(store, self.country, self.now())
         self.resume_previews = True
         self.repairs = None
         self.job = None
@@ -651,7 +690,8 @@ class Scheduler:
                                 ((aid, self.country) for aid in existing.keys() - current.keys() - unknown))
             self.db.execute('DELETE FROM sync_cache WHERE expires<=?', (now,))
             self.watch.refresh()
-            self.watch.schedule_missing()
+            if not existing:
+                _queue_imports(self.db, self.country, now)
 
     def _discard(self, aid):
         self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, aid))
@@ -727,9 +767,13 @@ class Scheduler:
             return
         library = self.store.inspect(current[0])['library']
         album = preview['album']
-        if library.get('available') is False or manual_exception(album, compare(library, album)):
+        if library.get('available') is False:
             return
-        manual_choice(self.store, current[0], 'confirmed', token, '', self.now(), self.recheck)
+        if manual_exception(album, compare(library, album)):
+            if not self.resume_previews and eligibility(library) == 'eligible':
+                schedule(self.db, (aid, self.country), self.now() + recheck_interval())
+            return
+        manual_choice(self.store, current[0], 'confirmed', token, '', self.now(), recheck_interval())
         self.watch.refresh()
 
     def _preview(self, aid, tid, token):
@@ -796,6 +840,8 @@ class Scheduler:
                     return 'idle'
                 aid, fingerprint = pending
                 original = self._current(aid)
+                deadline_sql = 'SELECT due FROM sync_queue WHERE album_id=? AND territory=?'
+                deadline = self.db.execute(deadline_sql, (aid, self.country)).fetchone()
                 self.job, self.step = aid, None
                 self.chain = hashlib.sha256(json.dumps([self.country, aid, fingerprint, VERSION]).encode())
                 library = self._library(aid, fingerprint, fresh=bool(repair))
@@ -834,7 +880,9 @@ class Scheduler:
                     meta = dict(manual='confirmed')
                 now = self.now()
                 with self.store.atomic():
-                    if self._current(aid) != original:
+                    # A decision during network I/O may defer the same snapshot.
+                    if (self._current(aid) != original or
+                            self.db.execute(deadline_sql, (aid, self.country)).fetchone() != deadline):
                         return 'running'
                     result = self.store.ingest(library, candidates, territory=self.country, observed_at=now, **meta)
                     if result['status'] in ('incomplete', 'not_found'):
@@ -846,18 +894,20 @@ class Scheduler:
                     self.watch.refresh()
                     if gate == 'eligible':
                         self._batch_used(request=False)
-                    due = WAIT_FOR_CHANGE if gate == 'ceiling' else now + self.recheck
+                    meaningful = _meaningful(self.store, result)
+                    due = now + (recheck_interval() if meaningful else self.recheck)
+                    if gate == 'ceiling':
+                        due = WAIT_FOR_CHANGE
                     watch = self.watch.get(aid, self.country)
                     if watch and watch['active'] and self.watch.enabled:
                         due = max(due, watch['next_check_at'] or 0)
                     self.db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?',
                                     (due, aid, self.country))
-                    self.watch.schedule_missing(aid, self.country)
                     self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, aid))
                     lossy = any((f.get('codec') or '').lower() in LOSSY for f in library.get('files') or [])
                     self.db.execute('UPDATE sync_jobs SET snapshot=?,lossy=? WHERE territory=? AND album_id=?',
                                     (result['snapshot_id'], lossy, self.country, aid))
-                    if result['status'] == 'incomplete':
+                    if result['status'] == 'incomplete' and not meaningful:
                         self.step = 'incomplete'
                         self._retry(aid, 'Incomplete catalog data')
                     else:

@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
 from .offline_discovery import _usable, compare
-from .offline_choices import (initialize_manual, manual_choice, manual_exception, manual_preview,
-                              matching_queue, matching_signature)
+from .offline_choices import (manual_choice, manual_exception, manual_preview,
+                              matching_queue, matching_signature, comparison, defer, recheck_interval)
 from .offline_store import _explain
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
@@ -125,10 +125,10 @@ def explain_catalog(row, data):
                               'Tidarr returned no albums for this search. Watching is optional.')
 
 
-def follow_up(rows, cfg):
+def follow_up(rows, cfg, detail=False):
     """Report the same per-album holds and deadlines the scheduler uses."""
     from .v2_sync import _work, _timing, status, WAIT_FOR_CHANGE
-    targets = {r['snapshot_id']: r for r in rows if r['status'] in
+    targets = {r['snapshot_id']: r for r in rows if detail or r['status'] in
                ('coverage', 'unknown', 'pending', 'incomplete', 'edition', 'not_found')}
     if not targets:
         return
@@ -202,7 +202,6 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     with EvidenceStore(path) as store:
         Watchlist(store).refresh()
         initialize_choices(store)
-        initialize_manual(store._db)
     app = Flask(__name__, static_folder=None, template_folder="offline-ui")
     app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost']
     token = secrets.token_hex(32)
@@ -375,6 +374,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 status = 'pending'
             db = g.store._db
             mutable = set(db.execute('SELECT DISTINCT album_id,territory FROM owner_choices'))
+            mutable.update(db.execute('SELECT album_id,territory FROM snapshots s JOIN review_deferrals h ON h.snapshot_id=s.id'))
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog_suppressions'").fetchone():
                 mutable.update(db.execute('SELECT album_id,territory FROM catalog_suppressions'))
             db.create_function('fold', 1, lambda s: (s or '').casefold())
@@ -436,7 +436,6 @@ def create_portal(path, search=None, edition=None, *, configure=None):
 
     @app.route('/review/missing', methods=['GET', 'POST'])
     def matching():
-        from .v2_sync import DAY, _policy
         cfg = app.config.get('SYNC_CONFIG')
         agent = request.args.get('agent') == '1'
         cutoff = request.values.get('cutoff', type=int)
@@ -454,7 +453,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 if action == 'lookup':
                     try:
                         manual_choice(g.store, sid, action, '', request.form.get('album', ''),
-                                      g.now, DAY * _policy(g.store._db)['recheck_days'],
+                                      g.now, recheck_interval(),
                                       getattr(cfg, 'tidarr_url', None))
                     except ValueError:
                         return redirect(url_for('matching', agent=int(agent), cutoff=cutoff, result='invalid'), 303)
@@ -463,9 +462,11 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                     signature = matching_signature(g.store, sid) if action == 'absent' else None
                     g.store._db.execute("""INSERT OR REPLACE INTO matching_pass(album_id,territory,dismissed)
                                            VALUES(?,?,?)""", (data['library']['id'], data['territory'], signature))
+                    if action == 'skip':
+                        defer(g.store._db, (data['library']['id'], data['territory']), sid, g.now)
                     if action == 'absent':
                         manual_choice(g.store, sid, action, '', '', g.now,
-                                      DAY * _policy(g.store._db)['recheck_days'])
+                                      recheck_interval())
                 return redirect(url_for('matching', agent=int(agent), cutoff=cutoff, result=action), 303)
             item = g.store.inspect(sid) if sid else None
         return render_template('offline.html', view='matching', agent=agent, item=item, remaining=len(queue),
@@ -493,7 +494,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         from .v2_sync import progress
         library_status(data['decision'], data['library'])
         explain_catalog(data['decision'], data)
-        follow_up([data['decision']], cfg)
+        follow_up([data['decision']], cfg, detail=True)
         if watch and watch['status'] != 'error' and data['decision']['status'] in ('pending','incomplete','edition','coverage','unknown','unavailable','not_found'):
             watch['label'] = watch_result(watch, data['decision'])
         followup = g.store._db.execute('SELECT 1 FROM manual_followups WHERE review_id=?', (sid,)).fetchone()
@@ -505,7 +506,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             result = compare(data['library'], album)
             preview['exception'] = manual_exception(album, result)
             preview['best'] = dict(_explain(data['library'], [album], {'results': [result]})[0], album=album)
-        return render_template('offline.html', view='album', preview=preview, manual_review=bool(followup), data=data, best=best, kept=state['kept'],
+        saved = comparison(data) if not state['rejected'] else None
+        return render_template('offline.html', view='album', saved=saved, preview=preview, manual_review=bool(followup), data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),
                                lidarr_link=url_for('lidarr_album', sid=sid) if cfg and cfg.enabled
                                and 'lidarr_album' in app.view_functions and data['library'].get('available') is not False else None,
@@ -515,18 +517,17 @@ def create_portal(path, search=None, edition=None, *, configure=None):
 
     @app.post('/manual/<sid>')
     def manual(sid):
-        from .v2_sync import DAY, _policy
         action = request.form.get('action')
         try:
             current = manual_choice(g.store, sid, action, request.form.get('token', ''),
                                     request.form.get('album', ''), g.now,
-                                    DAY * _policy(g.store._db)['recheck_days'],
+                                    recheck_interval(),
                                     getattr(app.config.get('SYNC_CONFIG'), 'tidarr_url', None))
         except KeyError:
             return redirect(url_for('detail', sid=sid, changed=1), 303)
         except ValueError:
             return redirect(url_for('detail', sid=sid, invalid=1), 303)
-        if action in ('confirmed', 'absent', 'automatic'):
+        if action in ('confirmed', 'use', 'absent', 'automatic'):
             g.watch.refresh()
         return redirect(url_for('detail', sid=current, manual=action), 303)
 

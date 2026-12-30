@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+import random
 
 from .offline_discovery import _title_score
 from .offline_quality import catalog_tier
@@ -12,8 +13,38 @@ from .track_matching import words
 WEEK = 7 * 86400 * 1000
 
 
+def recheck_interval():
+    return random.randint(30, 60) * 86400000
+
+
+def schedule(db, key, due):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_jobs'").fetchone():
+        db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?', (due, *key))
+        db.execute('UPDATE sync_jobs SET failures=0,retry=0,reason=NULL,step=NULL WHERE album_id=? AND territory=?', key)
+        db.execute('DELETE FROM sync_steps WHERE album_id=? AND territory=?', key)
+
+
+def defer(db, key, sid, now):
+    due = now + recheck_interval()
+    schedule(db, key, due)
+    db.execute('INSERT OR REPLACE INTO review_deferrals VALUES (?,?)', (sid, due))
+    db.execute('DELETE FROM manual_followups WHERE review_id=?', (sid,))
+
+
+def comparison(data):
+    """Only offer a saved edition with a usable track list and some overlap."""
+    for row in data['results']:
+        if (row.get('rank') == 1 and row.get('tidal_id') and row.get('matched')
+                and row.get('compatibility') in ('complete', 'incomplete', 'review')):
+            album = data['candidates'][row['position'] - 1]
+            if not album.get('sync_error'):
+                return dict(row, album=album)
+    return None
+
+
 def initialize_choices(store):
     with store.atomic():
+        initialize_manual(store._db)
         store._db.execute("""CREATE TABLE IF NOT EXISTS owner_choices(
             id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL, territory TEXT NOT NULL,
             snapshot_id TEXT NOT NULL REFERENCES snapshots(id), tidal_id INTEGER,
@@ -128,6 +159,9 @@ def choices(store, data, *, now=None):
     library = data['library']
     candidates = list(_candidates(data))
     scopes = {r['tidal_id']: _scopes(library, r) for r in candidates}
+    saved = comparison(data)
+    if saved:
+        scopes.setdefault(saved['tidal_id'], _scopes(library, saved))
     events = store._db.execute("""SELECT id,action,tidal_id,scope,created_at,undo_target,snapshot_id
                                   FROM owner_choices WHERE album_id=? AND territory=? ORDER BY id DESC""",
                                (library['id'], data['territory'])).fetchall()
@@ -147,7 +181,9 @@ def choices(store, data, *, now=None):
         kept = 'legacy:' + sid not in undone
         history.append(dict(id='legacy', action='keep', tidal_id=None, active=kept,
                             created_at=None, snapshot_id=sid))
-    suppressed = False
+    deferred = store._db.execute('SELECT until_ms FROM review_deferrals WHERE snapshot_id=? AND until_ms>?',
+                                 (sid, now)).fetchone()
+    suppressed = bool(deferred)
     if store._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_suppressions'").fetchone():
         until = store._db.execute("""SELECT until_ms FROM catalog_suppressions
                                       WHERE album_id=? AND territory=? AND snapshot_id=?""",
@@ -176,7 +212,8 @@ def choices(store, data, *, now=None):
         review = None
     revision = _digest((sid, data['decision']['version'], events[0][0] if events else None,
                         sorted(active), kept, suppressed))
-    return dict(upgrade=upgrade, review=review, history=history, revision=revision, kept=kept,
+    return dict(upgrade=upgrade, review=review, deferred=deferred and deferred[0],
+                rejected=bool(saved and (saved['tidal_id'], 'reject') in active), history=history, revision=revision, kept=kept,
                 alternatives=sorted(upgrades + reviews, key=priority))
 
 
@@ -206,11 +243,21 @@ def choose(store, sid, action, target, revision, *, now=None):
                            (data['library']['id'], data['territory'], sid, item['until_ms']))
         else:
             row = state['upgrade'] if action == 'keep' else state['review']
+            if action == 'reject' and (not row or str(row['tidal_id']) != str(target)):
+                row = comparison(data)
+                if state['rejected']:
+                    raise ValueError('Already rejected')
             if (action not in ('keep', 'accept', 'reject', 'skip') or not row
                     or str(row['tidal_id']) != str(target)):
                 raise ValueError('Offer changed')
             tid = row['tidal_id']
             scope = _scopes(data['library'], row)[action]
+            key = data['library']['id'], data['territory']
+            if action in ('skip', 'keep') and db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_jobs'").fetchone():
+                defer(db, key, sid, now)
+                return
+            schedule(db, key, now + recheck_interval())
+            db.execute('DELETE FROM manual_followups WHERE review_id=?', (sid,))
         db.execute("""INSERT INTO owner_choices(album_id,territory,snapshot_id,tidal_id,
                                                action,scope,created_at,undo_target)
                       VALUES (?,?,?,?,?,?,?,?)""",
@@ -218,6 +265,8 @@ def choose(store, sid, action, target, revision, *, now=None):
 
 
 def initialize_manual(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS review_deferrals(
+        snapshot_id TEXT PRIMARY KEY, until_ms INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS matching_pass(
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, album_id INTEGER, territory TEXT,
         dismissed TEXT, UNIQUE(album_id,territory))""")
@@ -298,21 +347,37 @@ def manual_choice(store, sid, action, token, value, now, interval, tidarr_url=No
         if action == 'cancel':
             return sid
         db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?', key)
-        if action == 'dismiss':
+        if action == 'wrong' and preview and preview['state'] == 'ready':
+            from .offline_discovery import compare
+            from .offline_store import _explain
+            album = preview['album']
+            row = _explain(lib, [album], {'results': [compare(lib, album)]})[0]
+            scope = _scopes(lib, dict(row, album=album))['reject']
+            db.execute('''INSERT INTO owner_choices(album_id,territory,snapshot_id,tidal_id,action,scope,created_at)
+                          VALUES (?,?,?,?,'reject',?,?)''', (*key, sid, album['id'], scope, now))
+            defer(db, key, sid, now)
+            return sid
+        if action in ('dismiss', 'defer'):
+            defer(db, key, sid, now)
             return sid
         if action == 'confirmed' and preview and preview['state'] == 'ready':
             albums = [preview['album']]
+        elif action == 'use' and not preview:
+            row = comparison(data)
+            if not row or str(row['tidal_id']) != value or choices(store, data, now=now)['rejected']:
+                raise KeyError('Edition changed')
+            albums = [row['album']]
+            action = 'confirmed'
         elif action == 'absent' or (action == 'automatic' and data.get('manual')):
             albums = []
         else:
             raise KeyError('No matching preview')
+        db.execute('DELETE FROM review_deferrals WHERE snapshot_id=?', (sid,))
         automatic = action == 'automatic'
         result = store.ingest(lib, albums, territory=key[1], observed_at=max(now, (data['observed_at'] or 0)+1),
                               manual=None if automatic else action)
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_queue'").fetchone():
-            db.execute('DELETE FROM sync_steps WHERE album_id=? AND territory=?', key)
-            db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?',
-                       (now if automatic else now + interval, *key))
+            schedule(db, key, now if automatic else now + interval)
             db.execute('UPDATE sync_jobs SET snapshot=? WHERE album_id=? AND territory=?',
                        (result['snapshot_id'], *key))
         return result['snapshot_id']
@@ -343,11 +408,12 @@ def matching_queue(store, cutoff=None):
           AND json_extract(s.search,'$.manual') IS NULL
           AND json_extract(s.search,'$.search_pages')>0
           AND coalesce(m.sequence,0)<=?
+          AND NOT EXISTS (SELECT 1 FROM review_deferrals h WHERE h.snapshot_id=s.id AND h.until_ms>?)
           AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.album_id=s.album_id
                           AND w.territory=s.territory AND w.active=1)
           AND NOT EXISTS (SELECT 1 FROM manual_previews p WHERE p.album_id=s.album_id
                           AND p.territory=s.territory)
           AND NOT EXISTS (SELECT 1 FROM sync_gaps g WHERE g.album_id=s.album_id AND g.territory=s.territory)
         ORDER BY coalesce(m.sequence,0),s.cursor"""
-    return [sid for sid, prior in db.execute(query, (VERSION, cutoff))
+    return [sid for sid, prior in db.execute(query, (VERSION, cutoff, int(time.time()*1000)))
             if not prior or prior != matching_signature(store, sid)], cutoff

@@ -37,6 +37,56 @@ class PortalTests(unittest.TestCase):
         db.execute("INSERT OR REPLACE INTO sync_jobs(album_id,territory,snapshot) VALUES (?,'US',?)", (aid,sid))
         return sid
 
+    def partial(self, tier='HI_RES_LOSSLESS'):
+        from music_upgrader.v2_sync import initialize_sync
+        initialize_sync(self.store)
+        lib = library()
+        lib['tracks'].append(dict(title='Bonus', disc=1, number=2, file_id=6))
+        lib['files'].append(dict(lib['files'][0], id=6))
+        sid = self.save([candidate(55, catalog_quality=tier)], complete=False, **lib)
+        db = self.store._db
+        db.execute("INSERT INTO sync_queue VALUES (1,'US','abc',1)")
+        db.execute("INSERT INTO sync_jobs(album_id,territory,snapshot,retry) VALUES (1,'US',?,99)", (sid,))
+        db.execute("INSERT INTO manual_followups VALUES(1,'US',?,?)", (sid, sid))
+        page = self.client.get('/album/' + sid).text
+        self.assertIn('Use Tidarr Edition', page)
+        self.assertIn('Keep Mine &amp; Defer', page)
+        self.assertIn('Wrong Match', page)
+        self.assertIn('16-bit FLAC', page)
+        self.assertIn('1 of your tracks', page)
+        return sid, page, re.search('name="csrf" value="(.*?)"', page)[1]
+
+    def test_partial_upgrade_can_be_selected(self):
+        sid, page, csrf = self.partial()
+        self.assertIn('Potential 24-bit FLAC', page)
+        response = self.client.post('/manual/' + sid, data=dict(action='use', csrf=csrf, album='55'),
+                                    follow_redirects=True)
+        self.assertIn('Manual match · Edition 55', response.text)
+        self.assertIn('Potential Upgrade', response.text)
+        self.assertNotIn(sid, self.client.get('/review?status=manual').text)
+
+    def test_partial_defer_clears_retry_and_review(self):
+        sid, page, csrf = self.partial('LOSSLESS')
+        self.assertIn('24-bit unconfirmed', page)
+        with patch('music_upgrader.offline_choices.random.randint', return_value=60):
+            response = self.client.post('/manual/' + sid, data=dict(action='defer', csrf=csrf),
+                                        follow_redirects=True)
+        self.assertIn('Deferred until', response.text)
+        self.assertNotIn(sid, self.client.get('/review?status=manual').text)
+        db = self.store._db
+        self.assertEqual(db.execute('SELECT retry FROM sync_jobs').fetchone()[0], 0)
+        due = db.execute('SELECT due FROM sync_queue').fetchone()[0]
+        import time
+        self.assertAlmostEqual((due - time.time()*1000)/86400000, 60, places=4)
+
+    def test_reject_partial_edition(self):
+        sid, page, csrf = self.partial()
+        revision = re.search('name="revision" value="(.*?)"', page)[1]
+        response = self.client.post('/choice/' + sid + '/reject',
+                                    data=dict(csrf=csrf, revision=revision, target=55), follow_redirects=True)
+        self.assertIn('Edition rejected', response.text)
+        self.assertNotIn(sid, self.client.get('/review?status=manual').text)
+
     def test_matching_pass_excludes_history_and_advances_once(self):
         self.save(id=9, title='Imported')
         self.searched(2, 'Partial', complete=False)
@@ -59,7 +109,7 @@ class PortalTests(unittest.TestCase):
         self.assertIn('Second album', post(one, 'skip'))
         self.assertIn('queue changed', post(one, 'absent'))
         self.assertIn('End of pass', post(two, 'lookup', 'https://tidal.com/album/example/22'))
-        self.assertIn('1 remaining', self.client.get(path).text)
+        self.assertIn('End of pass', self.client.get(path).text)
         self.assertEqual(self.store._db.execute('SELECT tidal_id FROM manual_previews').fetchone(), (22,))
 
     def test_no_match_survives_identical_check(self):

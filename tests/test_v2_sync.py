@@ -512,14 +512,41 @@ class SyncTests(unittest.TestCase):
         set_discovery_settings(self.store, dict(policy, **overrides))
         self.restart()
 
+    def test_negative_recheck_does_not_follow_watch_interval(self):
+        self.provider['/proxy/tidal/v2/search']['albums'] = dict(totalNumberOfItems=0, items=[])
+        self.start()
+        def due():
+            return self.store._db.execute('SELECT due FROM sync_queue').fetchone()[0]
+        deadline = due()
+        self.assertIn(deadline - self.now, range(30 * DAY, 61 * DAY, DAY))
+        self.now += 2 * DAY
+        self.restart()
+        self.scheduler.tick()
+        self.assertEqual(due(), deadline)
+        self.assertEqual(self.scheduler.tick(), 'idle')
+
+    def test_imports_due_immediately_and_stagger_once(self):
+        from unittest.mock import patch
+        db = self.store._db
+        db.execute('CREATE TABLE v1_backlog(snapshot_id TEXT)')
+        self.seed()
+        self.assertEqual(self.start(), 'running')
+        db.execute('DELETE FROM sync_stagger')
+        with patch('music_upgrader.offline_choices.random.randint', return_value=30):
+            self.restart()
+        due = self.now + 30 * DAY
+        self.assertEqual(db.execute('SELECT due FROM sync_queue').fetchone()[0], due)
+        self.restart()
+        self.assertEqual(db.execute('SELECT due FROM sync_queue').fetchone()[0], due)
+
     def test_migrated_policy_spaces_requests_and_honors_album_cap_on_restart(self):
         self.apply_policy(albums_per_batch=1)
         self.assertEqual(self.start(), 'running')
         self.assertEqual(self.times[-1] - self.times[-3], 16000)
         state = status(self.store)
         self.assertEqual(state['recheck_days'], 30)
-        self.assertEqual(self.store._db.execute('SELECT due FROM sync_queue').fetchone()[0],
-                         self.now + 30 * DAY)
+        delay = self.store._db.execute('SELECT due FROM sync_queue').fetchone()[0] - self.now
+        self.assertIn(delay, range(30 * DAY, 61 * DAY, DAY))
         self.assertEqual((state['batch_albums'], state['batch_requests']), (1, 3))
         self.assertTrue(20 * 60000 <= state['batch_until'] - self.now <= 30 * 60000)
         self.restart()
