@@ -168,9 +168,15 @@ class Watchlist:
         return list(self._entries(f'WHERE w.active=1 ORDER BY {_UNREAD} DESC,w.watched_at DESC,'
                                   'w.album_id,w.territory LIMIT ? OFFSET ?', (limit, offset)))
 
+    def _visible_missing(self):
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='manual_previews'").fetchone():
+            return _MISSING + """ AND NOT EXISTS (SELECT 1 FROM manual_previews p
+                WHERE p.album_id=s.album_id AND p.territory=s.territory AND p.state IN ('queued','ready'))"""
+        return _MISSING
+
     def list_count(self, missing=False):
         if missing:
-            return self.db.execute(f'SELECT count(*) FROM ({_MISSING})', (VERSION,)).fetchone()[0]
+            return self.db.execute(f'SELECT count(*) FROM ({self._visible_missing()})', (VERSION,)).fetchone()[0]
         return self.db.execute('SELECT count(*) FROM watches WHERE active=1').fetchone()[0]
 
     def missing_page(self, offset=0, limit=31):
@@ -179,9 +185,9 @@ class Watchlist:
             raise ValueError('Invalid missing page')
         queue = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_queue'").fetchone()
         if queue:
-            query = f'SELECT m.*,q.due FROM ({_MISSING}) m LEFT JOIN sync_queue q USING(album_id,territory)'
+            query = f'SELECT m.*,q.due FROM ({self._visible_missing()}) m LEFT JOIN sync_queue q USING(album_id,territory)'
         else:
-            query = f'SELECT m.*,NULL AS due FROM ({_MISSING}) m'
+            query = f'SELECT m.*,NULL AS due FROM ({self._visible_missing()}) m'
         rows = self.db.execute(query + ' ORDER BY m.artist COLLATE NOCASE,m.title,m.album_id,m.territory '
                                'LIMIT ? OFFSET ?', (VERSION, limit, offset))
         keys = [col[0] for col in rows.description]

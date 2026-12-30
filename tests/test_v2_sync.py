@@ -83,6 +83,20 @@ class SyncTests(unittest.TestCase):
     def latest(self):
         return self.store.inspect(list(self.store.snapshot_ids())[-1])
 
+    def test_manual_album_links(self):
+        from music_upgrader.offline_choices import tidal_album_id
+        base = 'http://192.168.1.3:8484'
+        for link in ('110240424', 'https://tidal.com/album/7-zuma-7/110240424',
+                     'https://tidal.com/album/110240424', base + '/album/110240424',
+                     'https://listen.tidal.com/browse/album/110240424/?u#share',
+                     base + '/album/110240424?share=1'):
+            self.assertEqual(tidal_album_id(link, base), 110240424)
+        for link in ('https://tidal.com/track/110240424', base + '/album/0',
+                     base + '@example.org/album/110240424', 'http://192.168.1.3:8485/album/110240424',
+                     'https://tidal.com/album/123/track/456'):
+            with self.assertRaises(ValueError):
+                tidal_album_id(link, base)
+
     def test_manual_override_and_automatic_return(self):
         import re
         from music_upgrader.offline_portal import create_portal
@@ -97,7 +111,7 @@ class SyncTests(unittest.TestCase):
         def post(action, **fields):
             return client.post('/manual/' + sid, data=dict(csrf=csrf, action=action, **fields),
                                follow_redirects=True).text
-        self.assertIn('Use a Tidal album', post('lookup', album='https://example.org/album/9'))
+        self.assertIn('Use a Tidal or Tidarr album', post('lookup', album='https://example.org/album/9'))
         page = post('lookup', album='https://listen.tidal.com/album/9')
         self.assertIn('queued for comparison', page)
         self.store._db.execute('DELETE FROM sync_cache')
@@ -106,6 +120,8 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(status(self.store)['tidarr_used'], 5)
         page = client.get('/album/' + sid).text
         self.assertIn('1 library tracks unpaired', page)
+        self.assertIn('Review manual match', client.get('/review').text)
+        self.assertIn(sid, client.get('/library?status=review').text)
         token = re.search('name="token" value="(.*?)"', page)[1]
         self.assertIn('comparison changed', post('confirmed', token='old'))
         self.assertIn('Manual match', post('confirmed', token=token))

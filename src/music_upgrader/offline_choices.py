@@ -234,16 +234,31 @@ def manual_preview(db, key):
         return dict(tid=tid, token=token, state=state, album=json.loads(body) if body else None)
 
 
-def tidal_album_id(value):
+def tidal_album_id(value, tidarr_url=None):
     import re
-    match = re.fullmatch(r'(?:(?:https?://)?(?:(?:www|listen)\.)?tidal\.com/(?:browse/)?album/)?'
-                         r'([1-9][0-9]{0,14})/?(?:[?#].*)?', value.strip(), re.I)
-    if not match:
-        raise ValueError('Use a Tidal album URL or numeric album ID.')
-    return int(match[1])
+    from urllib.parse import urlsplit
+
+    value = value.strip()
+    number = r'[1-9][0-9]{0,14}'
+    if re.fullmatch(number, value):
+        return int(value)
+    link = urlsplit(value if '://' in value else 'https://' + value)
+    if link.scheme in ('http', 'https'):
+        if link.netloc.lower() in ('tidal.com', 'www.tidal.com', 'listen.tidal.com'):
+            match = re.fullmatch(r'/(?:browse/)?album/(?:[\w.%-]+/)?(' + number + r')/?', link.path, re.I)
+            if match:
+                return int(match[1])
+        if tidarr_url:
+            base = urlsplit(tidarr_url)
+            if (link.scheme, link.netloc.lower()) == (base.scheme, base.netloc.lower()):
+                prefix = re.escape(base.path.rstrip('/'))
+                match = re.fullmatch(prefix + r'/album/(' + number + r')/?', link.path)
+                if match:
+                    return int(match[1])
+    raise ValueError('Use a Tidal or Tidarr album URL or numeric album ID.')
 
 
-def manual_choice(store, sid, action, token, value, now, interval):
+def manual_choice(store, sid, action, token, value, now, interval, tidarr_url=None):
     import secrets
     db = store._db
     with store.atomic():
@@ -256,7 +271,7 @@ def manual_choice(store, sid, action, token, value, now, interval):
             raise KeyError('Stale manual selection')
         if action == 'lookup':
             db.execute("INSERT OR REPLACE INTO manual_previews VALUES (?,?,?,?,'queued',NULL)",
-                       (*key, tidal_album_id(value), secrets.token_hex(16)))
+                       (*key, tidal_album_id(value, tidarr_url), secrets.token_hex(16)))
             return sid
         db.execute('DELETE FROM manual_previews WHERE album_id=? AND territory=?', key)
         if action == 'cancel':

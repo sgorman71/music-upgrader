@@ -113,10 +113,11 @@
 <article>
 <details {% if manual_review or preview or request.args.get('invalid') %}open{% endif %}>
 <summary>Manual Match</summary>
-{% if manual_review %}<p>The fresh check found no confirmed match. Compare an edition or leave this album on automatic checks.</p>{% endif %}
-{% if request.args.get('invalid') %}<p role="alert">Use a Tidal album URL or numeric album ID.</p>{% endif %}
+{% if manual_review and not preview %}<p>The fresh check found no confirmed match. Compare an edition or leave this album on automatic checks.</p>{% endif %}
+{% if request.args.get('invalid') %}<p role="alert">Use a Tidal or Tidarr album URL or numeric album ID.</p>{% endif %}
 {% if data.manual %}<p>{{ 'Manually confirmed edition' if data.manual=='confirmed' else 'You found no match' }} · Use automatic matching to undo.</p>{% endif %}
 {% if preview %}
+<h2>{{ 'Comparison Pending' if preview.state=='queued' else 'Review Required' }}</h2>
 {% if preview.state=='queued' %}
 <p>Edition {{ preview.tid }} is queued for comparison. Tidarr limits apply.</p>
 <a href="{{ url_for('detail',sid=d.snapshot_id) }}">Refresh comparison</a>
@@ -136,9 +137,10 @@
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="token" value="{{ preview.token if preview else '' }}">
 {% if preview and preview.state=='ready' %}<button name="action" value="confirmed">Confirm match</button>{% endif %}
+{% if preview and preview.state=='failed' %}<input type="hidden" name="album" value="{{ preview.tid }}"><button name="action" value="lookup">Retry comparison</button>{% endif %}
 {% if preview %}<button class="secondary" name="action" value="cancel">Cancel comparison</button>
 {% else %}
-<label>Tidal album URL or ID <input name="album" maxlength="512" required></label>
+<label>Tidal or Tidarr album URL or ID <input name="album" maxlength="512" required></label>
 <div class="actions"><button name="action" value="lookup">Compare edition</button>
 <button class="secondary" name="action" value="absent" formnovalidate>No match found</button>
 {% if data.manual %}<button class="secondary" name="action" value="automatic" formnovalidate>Undo · Return to automatic</button>
@@ -149,7 +151,9 @@
 {% if data.manual=='confirmed' %}<small>Manual match · Edition {{ data.candidates[0].id }}</small>{% endif %}
 </article>
 {% endif %}
+{% if not preview or preview.state=='failed' %}
 <article>
+{% if preview %}<small>Previous result</small>{% endif %}
 {% if kept %}<p>Kept current files. New catalog evidence can change this assessment.</p>{% endif %}
 {% if state.upgrade or state.review %}
 {% for option in [state.upgrade,state.review] if option %}
@@ -184,6 +188,7 @@
 {% for item in state.history %}<div class="line"><span>{{ {'keep':'Kept current files','accept':'Edition accepted','reject':'Different recording','skip':'Skipped for 7 days','undo':'Decision undone'}[item.action] }} · {{ item.created_at|local_time if item.created_at else 'Imported preference' }}{% if item.until_ms %} · Until {{ item.until_ms|local_time }}{% endif %}</span>
 {% if item.active %}{{ decide(d.snapshot_id,state.revision,'undo',item.id,'Undo') }}{% endif %}</div>{% endfor %}</details>{% endif %}
 </article>
+{% endif %}
 <article><h2>Watchlist</h2>
 {% if watch and watch.active %}
 <p>{{ watch.label }}</p>{{ deadline(watch.next_check_at) }}
@@ -191,7 +196,7 @@
 <small>Stopping this watch keeps routine library checks enabled.</small>
 {% elif d.status not in ('ceiling','unavailable') %}{{ action('watch','Watch album') }}{% endif %}
 {% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|local_time }}</p>
-{% elif d.status=='not_found' %}
+{% elif d.status=='not_found' and (not preview or preview.state=='failed') %}
 <a href="https://airtable.com/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe" target="_blank" rel="noopener noreferrer">Open Tidal request form ↗</a>
 {{ action('confirm','Record request and watch') }}{% endif %}
 <small>Watching never submits a request. <a href="/settings">Discovery settings</a></small>
@@ -248,7 +253,7 @@
 {% if row.next_check_at %}<small>{{ 'Queued since' if row.next_check_at<=g.now else 'Next check due' }} · {{ row.next_check_at|local_time }}</small>{% endif %}</div>
 {% else %}
 {% if view=='library' %}<span class="hint" tabindex="0" aria-describedby="hint-{{ loop.index }}">{% endif %}
-{% if row.manual_review %}<a href="/album/{{ row.snapshot_id }}">Check manually →</a>
+{% if row.manual_review %}<a href="/album/{{ row.snapshot_id }}">{{ 'Retry comparison' if row.stage=='failed' else 'Review manual match' if row.stage=='ready' else 'Check manually' }} →</a>
 {% elif row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>
 {% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}
 {% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ row.explanation or status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }} {{ followup(row) }}</span></span>{% endif %}

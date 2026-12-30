@@ -65,6 +65,6 @@ PYTHONPATH=src python3 scripts/rehearse-migration.py --detached-v1 inbox/v1.sqli
 
 ## Manual Match
 
-Open an active album and expand **Manual Match**. Paste a Tidal album link or numeric ID, select **Compare edition**, then refresh the comparison after the worker runs. The preview uses the normal Tidarr queue limits, cooldowns and cached results. You can cancel without changing the current decision.
+Open an active album and expand **Manual Match**. Paste a Tidal album link (with or without an artist slug), an album link from your configured Tidarr instance, or a numeric ID, select **Compare edition**, then refresh the comparison after the worker runs. The preview uses the normal Tidarr queue limits, cooldowns and cached results. The Library shows **Comparison Pending** until the preview is ready. Open **Review** to confirm a ready comparison or retry a failed lookup. Canceling or a failed lookup restores the previous Library result.
 
 Check the tracks and warnings before selecting **Confirm match**. Missing tracks are allowed and may leave gaps if you choose to download in Tidarr. Confirmation pins the edition for future comparisons. It cannot establish better quality or start a download. **No match found** records your finding until the next automatic comparison and offers the usual request and watch options. **Undo · Return to automatic** clears the manual decision and queues routine discovery. Leaving the form alone requires no action.

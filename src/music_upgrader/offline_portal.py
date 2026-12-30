@@ -269,6 +269,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             return search.replace('{query}', quote(query, safe='')), 'Search Tidarr by artist and album'
         return None
 
+    def preview_label(stage):
+        return LABELS['pending' if stage == 'queued' else 'review']
+
     def action_rows(view, offset):
         # Apply user decisions before pagination, including accepted alternate editions.
         counts = dict(upgrades=0, review=0)
@@ -279,6 +282,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                     ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,l.id"""
         for sid, in g.store._db.execute(query, (VERSION,)):
             data = g.store.inspect(sid)
+            if (data['library']['id'], data['territory']) in g.previews:
+                continue
             state = choices(g.store, data)
             for key, option in [('upgrades', 'upgrade'), ('review', 'review')]:
                 best = state[option]
@@ -289,11 +294,15 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                                      revision=state['revision'], status='recommend' if key == 'upgrades' else 'review',
                                      link=handoff(data['library'], best['tidal_id'])))
                 counts[key] += 1
-        for sid, in g.store._db.execute(f"""SELECT s.id FROM manual_followups f
-                JOIN ({LATEST_SQL}) s ON s.id=f.review_id ORDER BY s.cursor"""):
+        for sid, stage in g.store._db.execute(f"""SELECT s.id,p.state FROM ({LATEST_SQL}) s
+                LEFT JOIN manual_followups f ON s.id=f.review_id
+                LEFT JOIN manual_previews p ON p.album_id=s.album_id AND p.territory=s.territory
+                JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
+                WHERE (p.state IN ('ready','failed') OR (p.state IS NULL AND f.review_id IS NOT NULL))
+                AND json_extract(d.outcome,'$.status')!='unavailable' ORDER BY s.cursor""", (VERSION,)):
             if view == 'review' and offset <= counts['review'] < offset + PAGE_SIZE:
                 data = g.store.inspect(sid)
-                rows.append(dict(data['decision'], library=data['library'], manual_review=True))
+                rows.append(dict(data['decision'], library=data['library'], manual_review=True, stage=stage))
             counts['review'] += 1
         return rows, counts
 
@@ -304,6 +313,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     def library_filters(sid, row, metadata):
         if row['status'] in ('unknown', 'incomplete'):
             library_status(row, json.loads(metadata))
+        if row['reason'] == 'manual_preview':
+            return (row['status'],)
         if row['status'] in ('recommend', 'review', 'no_upgrade'):
             state = choices(g.store, g.store.inspect(sid), now=g.now)
             row['kept'] = state['kept']
@@ -328,11 +339,17 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         status = request.args.get('status', '')
         rows, counts = [], {}
         available = set()
+        g.previews = {(aid, country): stage for aid, country, stage in g.store._db.execute(
+            'SELECT album_id,territory,state FROM manual_previews')}
         if view == 'watchlist':
             loader = g.watch.missing_page if status == 'missing' else g.watch.page
             total = g.watch.list_count(missing=status == 'missing')
             rows = loader(offset=offset, limit=PAGE_SIZE)
             for row in rows:
+                stage = g.previews.get((row['album_id'], row['territory']))
+                if stage in ('queued', 'ready'):
+                    row.update(label=preview_label(stage), next_check_at=None)
+                    continue
                 if row.get('status') == 'error':
                     continue
                 if row['decision'] == 'not_found':
@@ -362,7 +379,13 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id"""
             for sid, metadata, outcome in db.execute(query, (VERSION, q, q.casefold())):
                 row = json.loads(outcome)
-                cacheable = (row['album_id'], row['territory']) not in mutable
+                key = row['album_id'], row['territory']
+                stage = g.previews.get(key)
+                if stage in ('queued', 'ready'):
+                    row.update(status='pending' if stage == 'queued' else 'review', reason='manual_preview',
+                               explanation='Manual comparison queued.' if stage == 'queued' else
+                               'Open the album to confirm or cancel your manual match.')
+                cacheable = not stage and key not in mutable
                 keys = memberships.get(sid) if cacheable else None
                 cached = keys is not None
                 if not cached:
@@ -393,7 +416,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         sync = coverage = None
         cfg = app.config.get('SYNC_CONFIG')
         if view == 'library':
-            follow_up(rows, cfg)
+            follow_up([r for r in rows if r.get('reason') != 'manual_preview'], cfg)
         else:
             from .v2_sync import progress, status as sync_status
             coverage = progress(g.store, cfg)
@@ -429,6 +452,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             watch['label'] = watch_result(watch, data['decision'])
         followup = g.store._db.execute('SELECT 1 FROM manual_followups WHERE review_id=?', (sid,)).fetchone()
         preview = manual_preview(g.store._db, key)
+        if preview and watch and preview['state'] in ('queued', 'ready'):
+            watch.update(label=preview_label(preview['state']), next_check_at=None)
         if preview and preview['album']:
             album = preview['album']
             result = compare(data['library'], album)
@@ -448,7 +473,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         try:
             current = manual_choice(g.store, sid, action, request.form.get('token', ''),
                                     request.form.get('album', ''), g.now,
-                                    DAY * _policy(g.store._db)['recheck_days'])
+                                    DAY * _policy(g.store._db)['recheck_days'],
+                                    getattr(app.config.get('SYNC_CONFIG'), 'tidarr_url', None))
         except KeyError:
             return redirect(url_for('detail', sid=sid, changed=1), 303)
         except ValueError:

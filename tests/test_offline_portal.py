@@ -27,6 +27,35 @@ class PortalTests(unittest.TestCase):
         return self.store.ingest(dict(library(), **fields), items, territory='US',
                                  search_complete=complete)['snapshot_id']
 
+    def test_manual_preview_replaces_missing_until_cancel_or_failure(self):
+        from music_upgrader.v2_sync import SyncConfig
+        sid = self.save()
+        db = self.store._db
+        def page(path):
+            return self.client.get(path).text
+        def submit(action, **kwargs):
+            html = page('/album/' + sid)
+            form = {name: re.search('name="' + name + '" value="(.*?)"', html)[1]
+                    for name in ('csrf', 'token')}
+            return self.client.post('/manual/' + sid, data=dict(form, action=action, **kwargs))
+        missing = '/watchlist?status=missing'
+        self.assertIn(sid, page('/library?status=not_found'))
+        self.assertIn(sid, page(missing))
+        self.app.config['SYNC_CONFIG'] = SyncConfig('https://library.invalid', 'http://192.168.1.3:8484', 'fixture', enabled=False)
+        submit('lookup', album='http://192.168.1.3:8484/album/110240424')
+        self.app.config['SYNC_CONFIG'] = None
+        self.assertNotIn(sid, page('/library?status=not_found'))
+        self.assertNotIn(sid, page(missing))
+        self.assertIn(sid, page('/library?status=pending'))
+        self.assertNotIn('Missing from Tidarr', page('/album/' + sid))
+        db.execute("UPDATE manual_previews SET state='failed'")
+        self.assertIn('Retry comparison', page('/review'))
+        self.assertIn(sid, page('/library?status=not_found'))
+        submit('lookup', album='110240424')
+        submit('cancel')
+        self.assertIn(sid, page(missing))
+        self.assertNotIn(sid, page('/review'))
+
     def test_confirm_and_watch_are_separate(self):
         sid = self.save()
         path = '/watch/' + sid
