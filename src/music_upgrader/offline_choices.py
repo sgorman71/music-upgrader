@@ -85,6 +85,10 @@ def _candidates(data):
         return
     library = data['library']
     for row in data['results']:
+        if row.get('manual'):
+            if row['decision'] == 'recommend':
+                yield dict(row, album=data['candidates'][0])
+            continue
         if (not row.get('rank') or not row['tidal_id']
                 or row['identity'] not in ('matched', 'uncertain')
                 or row['compatibility'] not in ('complete', 'review')
@@ -211,3 +215,68 @@ def choose(store, sid, action, target, revision, *, now=None):
                                                action,scope,created_at,undo_target)
                       VALUES (?,?,?,?,?,?,?,?)""",
                    (data['library']['id'], data['territory'], sid, tid, action, scope, now, undo))
+
+
+def initialize_manual(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS manual_followups(
+        album_id INTEGER, territory TEXT, original TEXT NOT NULL, review_id TEXT,
+        PRIMARY KEY(album_id,territory))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS manual_previews(
+        album_id INTEGER, territory TEXT, tidal_id INTEGER NOT NULL, token TEXT NOT NULL,
+        state TEXT NOT NULL, payload TEXT, PRIMARY KEY(album_id,territory))""")
+
+
+def manual_preview(db, key):
+    row = db.execute('SELECT tidal_id,token,state,payload FROM manual_previews WHERE album_id=? AND territory=?',
+                     key).fetchone()
+    if row:
+        tid, token, state, body = row
+        return dict(tid=tid, token=token, state=state, album=json.loads(body) if body else None)
+
+
+def tidal_album_id(value):
+    import re
+    match = re.fullmatch(r'(?:(?:https?://)?(?:(?:www|listen)\.)?tidal\.com/(?:browse/)?album/)?'
+                         r'([1-9][0-9]{0,14})/?(?:[?#].*)?', value.strip(), re.I)
+    if not match:
+        raise ValueError('Use a Tidal album URL or numeric album ID.')
+    return int(match[1])
+
+
+def manual_choice(store, sid, action, token, value, now, interval):
+    import secrets
+    db = store._db
+    with store.atomic():
+        data = store.inspect(sid)
+        lib = data['library']
+        key = lib['id'], data['territory']
+        preview = manual_preview(db, key)
+        if (latest_id(store, sid) != sid or lib.get('available') is False
+                or token != (preview['token'] if preview else '')):
+            raise KeyError('Stale manual selection')
+        if action == 'lookup':
+            db.execute("INSERT OR REPLACE INTO manual_previews VALUES (?,?,?,?,'queued',NULL)",
+                       (*key, tidal_album_id(value), secrets.token_hex(16)))
+            return sid
+        db.execute('DELETE FROM manual_previews WHERE album_id=? AND territory=?', key)
+        if action == 'cancel':
+            return sid
+        db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?', key)
+        if action == 'dismiss':
+            return sid
+        if action == 'confirmed' and preview and preview['state'] == 'ready':
+            albums = [preview['album']]
+        elif action == 'absent' or (action == 'automatic' and data.get('manual')):
+            albums = []
+        else:
+            raise KeyError('No matching preview')
+        automatic = action == 'automatic'
+        result = store.ingest(lib, albums, territory=key[1], observed_at=max(now, (data['observed_at'] or 0)+1),
+                              manual=None if automatic else action)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_queue'").fetchone():
+            db.execute('DELETE FROM sync_steps WHERE album_id=? AND territory=?', key)
+            db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?',
+                       (now if automatic else now + interval, *key))
+            db.execute('UPDATE sync_jobs SET snapshot=? WHERE album_id=? AND territory=?',
+                       (result['snapshot_id'], *key))
+        return result['snapshot_id']

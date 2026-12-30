@@ -83,6 +83,73 @@ class SyncTests(unittest.TestCase):
     def latest(self):
         return self.store.inspect(list(self.store.snapshot_ids())[-1])
 
+    def test_manual_override_and_automatic_return(self):
+        import re
+        from music_upgrader.offline_portal import create_portal
+        self.start()
+        self.now += 2000
+        sid = self.latest()['decision']['snapshot_id']
+        app = create_portal(self.path)
+        app.testing = True
+        client = app.test_client()
+        page = client.get('/album/' + sid).text
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        def post(action, **fields):
+            return client.post('/manual/' + sid, data=dict(csrf=csrf, action=action, **fields),
+                               follow_redirects=True).text
+        self.assertIn('Use a Tidal album', post('lookup', album='https://example.org/album/9'))
+        page = post('lookup', album='https://listen.tidal.com/album/9')
+        self.assertIn('queued for comparison', page)
+        self.store._db.execute('DELETE FROM sync_cache')
+        self.provider['/proxy/tidal/v1/albums/9/tracks']['items'][0]['title'] = 'Different'
+        self.scheduler.tick()
+        self.assertEqual(status(self.store)['tidarr_used'], 5)
+        page = client.get('/album/' + sid).text
+        self.assertIn('1 library tracks unpaired', page)
+        token = re.search('name="token" value="(.*?)"', page)[1]
+        self.assertIn('comparison changed', post('confirmed', token='old'))
+        self.assertIn('Manual match', post('confirmed', token=token))
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+        self.restart()
+        self.now = self.latest()['observed_at'] + 8 * DAY
+        self.scheduler.tick()
+        self.scheduler.tick()
+        self.assertEqual(self.latest()['manual'], 'confirmed')
+        self.assertEqual(self.calls.count('/proxy/tidal/v2/search'), 1)
+        sid = self.latest()['decision']['snapshot_id']
+        self.assertIn('Open Tidal request form', post('absent'))
+        sid = self.latest()['decision']['snapshot_id']
+        self.assertIn('Comparison Pending', post('automatic'))
+        self.assertNotIn('manual', self.latest())
+
+    def test_edition_rechecks_only_raise_unresolved_after_processing(self):
+        from music_upgrader.v2_sync import queue_edition_rechecks
+        from music_upgrader.offline_portal import create_portal
+        self.start()
+        data = self.latest()
+        result = self.store.ingest(data['library'], [dict(data['candidates'][0], tracks=[])],
+                                   territory='US', observed_at=self.now + 1, search_complete=True)
+        self.assertEqual(result['reason'], 'candidate_incomplete')
+        self.assertEqual(queue_edition_rechecks(self.store, 'US'), 1)
+        self.assertEqual(queue_edition_rechecks(self.store, 'US'), 0)
+        client = create_portal(self.path).test_client()
+        self.assertNotIn('Check manually', client.get('/review').text)
+        self.now += 2 * HOUR
+        self.provider['/proxy/tidal/v2/search']['albums'] = dict(totalNumberOfItems=0, items=[])
+        self.scheduler.tick()
+        self.assertIn('Check manually', client.get('/review').text)
+        self.assertIn('Leave automatic', client.get('/album/' + self.latest()['decision']['snapshot_id']).text)
+
+    def test_manual_match_is_not_a_quality_override(self):
+        self.start()
+        data = self.latest()
+        album = dict(data['candidates'][0], quality_tags=['LOSSLESS'])
+        album.pop('search_quality')
+        for t in album['tracks']:
+            t['quality_tags'] = ['LOSSLESS']
+        result = self.store.ingest(data['library'], [album], territory='US', manual='confirmed')
+        self.assertEqual(result['status'], 'no_upgrade')
+
     def test_status_remains_read_only_during_an_inventory_write(self):
         with EvidenceStore(self.path) as reader, self.store.atomic():
             self.store._db.execute("UPDATE sync_state SET state='running'")

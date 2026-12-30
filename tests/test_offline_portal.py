@@ -54,8 +54,8 @@ class PortalTests(unittest.TestCase):
         unrelated = dict(id=8, artist='XYZ', title=None)
         known = candidate(9, catalog_quality='LOSSLESS')
         for items, label in [([unrelated, known], 'Matched · Hi-Res unverified'),
-                             ([unrelated], 'Tidarr Details Incomplete'),
-                             ([unrelated, candidate(9)], 'Tidarr Details Incomplete')]:
+                             ([unrelated], 'Comparison Pending'),
+                             ([unrelated, candidate(9)], 'Comparison Pending')]:
             with self.subTest(label=label):
                 sid = self.save(items)
                 data = self.store.inspect(sid)
@@ -78,7 +78,7 @@ class PortalTests(unittest.TestCase):
         self.assertFalse(self.store.inspect(sid)['decision']['evidence_complete'])
         sid = self.save([dict(summary, catalog_quality='HI_RES_LOSSLESS'), known])
         page = self.client.get('/album/' + sid).text
-        self.assertIn('Tidarr Details Incomplete', page)
+        self.assertIn('Comparison Pending', page)
         self.assertNotIn('rule them out as upgrades', page)
 
     def test_tag_aware_result_and_legacy_warning_in_library_and_detail(self):
@@ -111,7 +111,7 @@ class PortalTests(unittest.TestCase):
         db = self.store._db
         db.execute('CREATE TABLE v1_backlog(snapshot_id TEXT, decision TEXT, disposition TEXT)')
         for sid, label in [(self.save(id=2), 'Missing from Tidarr'),
-                           (self.save([candidate(5, tracks=[])], id=3), 'Tidarr Details Incomplete')]:
+                           (self.save([candidate(5, tracks=[])], id=3), 'Comparison Pending')]:
             db.execute("INSERT INTO v1_backlog VALUES (?, 'keep_current', 'retained')", (sid,))
             page = self.client.get('/album/' + sid).text
             self.assertIn('Kept current files', page)
@@ -194,7 +194,7 @@ class PortalTests(unittest.TestCase):
                 ('edition', edition, 'complete track list with titles'),
                 ('not_found', negative, 'Tidarr returned no albums')]:
             page = self.client.get('/library?status=' + status).text
-            self.assertEqual(page.count('<article>'), 1)
+            self.assertEqual(page.count('<article>'), 1 if status == 'not_found' else 2)
             self.assertIn(sid, page)
             self.assertIn(message, page)
             detail = self.client.get('/album/' + sid).text

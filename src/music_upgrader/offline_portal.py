@@ -8,7 +8,9 @@ from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
-from .offline_discovery import _usable
+from .offline_discovery import _usable, compare
+from .offline_choices import initialize_manual, manual_choice, manual_preview
+from .offline_store import _explain
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
 from .offline_store import EvidenceStore, VERSION
@@ -33,12 +35,14 @@ STATUS_HELP = {
 }
 FILTERS = dict(recommend='Potential Upgrade', no_upgrade='Matched – No Available Upgrade',
                review='Review Required', pending='Comparison Pending',
-               edition='Tidarr Details Incomplete', not_found='Missing from Tidarr',
+               not_found='Missing from Tidarr',
                ceiling='Max Quality Obtained', coverage='Lidarr Track Coverage Incomplete',
                unknown='Lidarr Quality Unknown')
-LABELS = dict(FILTERS, incomplete=FILTERS['pending'], saved='No action needed',
+LABELS = dict(FILTERS, edition=FILTERS['pending'], incomplete=FILTERS['pending'], saved='No action needed',
               unavailable='Removed from Lidarr inventory', error='Service error')
-REASONS = dict(unavailable=STATUS_HELP['unavailable'], pending=STATUS_HELP['pending'], hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
+REASONS = dict(manual_confirmed='You confirmed this edition. No quality improvement was verified.',
+               manual_absent='You found no matching edition. Routine checks will continue.',
+               unavailable=STATUS_HELP['unavailable'], pending=STATUS_HELP['pending'], hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
                quality_unknown='Catalog or file quality is uncertain.',
                search_incomplete='The full search result list was not saved.',
                candidate_incomplete='Some editions lack complete evidence.',
@@ -115,7 +119,7 @@ def explain_catalog(row, data):
                 gaps.append('complete track list with titles and positions')
         row['explanation'] = ('Missing or invalid Tidarr edition details — ' + ', '.join(dict.fromkeys(gaps))
                               + '.' if gaps else STATUS_HELP['edition'])
-    elif row['status'] == 'not_found':
+    elif row['status'] == 'not_found' and not data.get('manual'):
         row['explanation'] = (STATUS_HELP['not_found'] if row['candidate_count'] else
                               'Tidarr returned no albums for this search. Watching is optional.')
 
@@ -197,6 +201,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     with EvidenceStore(path) as store:
         Watchlist(store).refresh()
         initialize_choices(store)
+        initialize_manual(store._db)
     app = Flask(__name__, static_folder=None, template_folder="offline-ui")
     app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost']
     token = secrets.token_hex(32)
@@ -284,6 +289,12 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                                      revision=state['revision'], status='recommend' if key == 'upgrades' else 'review',
                                      link=handoff(data['library'], best['tidal_id'])))
                 counts[key] += 1
+        for sid, in g.store._db.execute(f"""SELECT s.id FROM manual_followups f
+                JOIN ({LATEST_SQL}) s ON s.id=f.review_id ORDER BY s.cursor"""):
+            if view == 'review' and offset <= counts['review'] < offset + PAGE_SIZE:
+                data = g.store.inspect(sid)
+                rows.append(dict(data['decision'], library=data['library'], manual_review=True))
+            counts['review'] += 1
         return rows, counts
 
     # Cache only filter membership for immutable snapshots, never album payloads.
@@ -303,7 +314,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 return tuple(offers)
             if row['status'] != 'no_upgrade':
                 row['status'] = 'saved'
-        return ('pending' if row['status'] == 'incomplete' else row['status'],)
+        return ('pending' if row['status'] in ('incomplete', 'edition') else row['status'],)
 
     @app.get('/')
     @app.get('/<any(library,watchlist,settings,review):view>')
@@ -336,7 +347,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             rows, counts = action_rows(view, offset)
             total = counts[view]
         elif view == 'library':
-            if status == 'incomplete':  # Previously bookmarked search results.
+            if status in ('incomplete', 'edition'):  # Previously bookmarked search results.
                 status = 'pending'
             db = g.store._db
             mutable = set(db.execute('SELECT DISTINCT album_id,territory FROM owner_choices'))
@@ -416,13 +427,35 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         follow_up([data['decision']], cfg)
         if watch and watch['status'] != 'error' and data['decision']['status'] in ('pending','incomplete','edition','coverage','unknown','unavailable','not_found'):
             watch['label'] = watch_result(watch, data['decision'])
-        return render_template('offline.html', view='album', data=data, best=best, kept=state['kept'],
+        followup = g.store._db.execute('SELECT 1 FROM manual_followups WHERE review_id=?', (sid,)).fetchone()
+        preview = manual_preview(g.store._db, key)
+        if preview and preview['album']:
+            album = preview['album']
+            result = compare(data['library'], album)
+            preview['best'] = dict(_explain(data['library'], [album], {'results': [result]})[0], album=album)
+        return render_template('offline.html', view='album', preview=preview, manual_review=bool(followup), data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),
                                lidarr_link=url_for('lidarr_album', sid=sid) if cfg and cfg.enabled
                                and 'lidarr_album' in app.view_functions and data['library'].get('available') is not False else None,
                                search_link=handoff(data['library'], None),
                                link=handoff(data['library'], best and best['tidal_id']),
                                watch=watch, history=g.watch.history(*key))
+
+    @app.post('/manual/<sid>')
+    def manual(sid):
+        from .v2_sync import DAY, _policy
+        action = request.form.get('action')
+        try:
+            current = manual_choice(g.store, sid, action, request.form.get('token', ''),
+                                    request.form.get('album', ''), g.now,
+                                    DAY * _policy(g.store._db)['recheck_days'])
+        except KeyError:
+            return redirect(url_for('detail', sid=sid, changed=1), 303)
+        except ValueError:
+            return redirect(url_for('detail', sid=sid, invalid=1), 303)
+        if action in ('confirmed', 'absent', 'automatic'):
+            g.watch.refresh()
+        return redirect(url_for('detail', sid=current, manual=action), 303)
 
     @app.post('/choice/<sid>/<action>')
     def decision(sid, action):

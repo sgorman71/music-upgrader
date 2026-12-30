@@ -204,7 +204,7 @@ class EvidenceStore:
         return digest
 
     def ingest(self, library, candidates, *, territory, observed_at=None, search_complete=None,
-               search_total=None, search_pages=None, source_complete=None, version=VERSION):
+               search_total=None, search_pages=None, source_complete=None, version=VERSION, manual=None):
         library = _album(library)
         aid = library.get('id')
         if type(aid) is not int or aid <= 0 or not re.fullmatch('[A-Za-z]{2}', territory):
@@ -218,11 +218,15 @@ class EvidenceStore:
         search = dict(territory=territory, observed_at=observed_at, search_total=search_total,
                       search_pages=search_pages, search_complete=search_complete,
                       source_complete=source_complete)
+        if manual:
+            if manual not in ('confirmed', 'absent') or len(candidates) != int(manual == 'confirmed'):
+                raise ValueError('Invalid manual decision')
+            search['manual'] = manual
         with self.atomic():
             lib = self._save_album(library)
             hashes = []
             search['retrieval_skipped'] = engine.eligibility(library) != 'eligible'
-            if not search['retrieval_skipped']:
+            if not search['retrieval_skipped'] or manual:
                 for candidate in candidates:
                     album = _album(candidate)
                     if album.get('country') and album['country'] != territory:
@@ -263,6 +267,15 @@ class EvidenceStore:
         elif search['search_total'] not in (None, len(ids)) or search['source_complete'] is False:
             complete = False
         decision = engine.discover(library, candidates, search_complete=complete)
+        if search.get('manual') == 'confirmed':
+            result = engine.compare(library, candidates[0])
+            available = all(x.get('stream_ready') is not False for x in
+                            [candidates[0], *candidates[0]['tracks']])
+            status = 'recommend' if available and result['quality'] == 'potential' else 'no_upgrade'
+            result.update(identity='matched', decision=status, manual=True)
+            decision = dict(status=status, selected_id=result['tidal_id'], results=[result], evidence_complete=True)
+        elif search.get('manual') == 'absent':
+            decision = dict(status='not_found', selected_id=None, results=[], evidence_complete=True)
         results = _explain(library, candidates, decision)
         status = decision['status']
         reason = status
@@ -273,6 +286,8 @@ class EvidenceStore:
             if status == 'no_upgrade' and any(r['hires_unverified'] and r['identity'] == 'matched'
                                               for r in decision['results']):
                 reason = 'hires_unverified'
+        if search.get('manual'):
+            reason = 'manual_' + search['manual']
         outcome = dict(snapshot_id=snapshot_id, album_id=library['id'], territory=search['territory'],
                        version=version, status=status, reason=reason, selected_id=decision['selected_id'],
                        search_complete=complete, evidence_complete=decision['evidence_complete'],

@@ -11,11 +11,12 @@ import time
 
 from .adapters import AdapterError, LidarrClient, MetadataRateLimited, TidarrCatalogClient, positive_id
 from .metadata import contiguous, reported, rows, summary, text, track, unique_tracks
-from .offline_discovery import eligibility
+from .offline_discovery import eligibility, _usable
 from .offline_store import EvidenceStore, VERSION, _album
 from .policy import LOSSY
 from .offline_watch import Watchlist, LATEST_SQL
-from .v2_catalog import collect
+from .v2_catalog import collect, _edition
+from .offline_choices import initialize_manual
 
 HOUR = 3600000
 DAY = 24 * HOUR
@@ -44,6 +45,7 @@ class SyncConfig:
 def initialize_sync(store):
     with store.atomic():
         db = store._db
+        initialize_manual(db)
         db.execute("""CREATE TABLE IF NOT EXISTS sync_state(
             id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL DEFAULT 1,
             lidarr_used INTEGER NOT NULL DEFAULT 0, tidarr_used INTEGER NOT NULL DEFAULT 0,
@@ -108,6 +110,27 @@ def initialize_sync(store):
                 if label == 'incomplete' and not watching:
                     db.execute('UPDATE sync_queue SET due=min(due,?) WHERE territory=? AND album_id=? AND due<>?',
                                (queued, territory, aid, WAIT_FOR_CHANGE))
+
+
+def queue_edition_rechecks(store, country):
+    """One operator-initiated pass. Keep snapshots, provider limits and cooldowns."""
+    db = store._db
+    queued = 0
+    with store.atomic():
+        for row in list(_work(db, country)):
+            if json.loads(row['outcome'] or '{}').get('reason') != 'candidate_incomplete':
+                continue
+            album = store.inspect(row['id'])['library']
+            if not _usable(album, album.get('tracks') or []):
+                continue
+            key = row['album_id'], country
+            if not db.execute('INSERT OR IGNORE INTO manual_followups VALUES (?,?,?,NULL)',
+                              (*key, row['id'])).rowcount:
+                continue
+            db.execute('DELETE FROM sync_steps WHERE album_id=? AND territory=?', key)
+            db.execute('UPDATE sync_queue SET due=-1 WHERE album_id=? AND territory=?', key)
+            queued += 1
+    return queued
 
 
 def _budget_mode(db, config, now):
@@ -631,7 +654,7 @@ class Scheduler:
                 group = 2
             # Every fourth turn serves the oldest even with a steady stream of lossy records.
             prefer = served[group] % 4 != 3 and row['lossy']
-            key = (not prefer, watch if group == 1 else row['due'], row['album_id'])
+            key = (row['due'] != -1, not prefer, watch if group == 1 else row['due'], row['album_id'])
             if group not in best or key < best[group][0]:
                 best[group] = key, row
         for offset in range(4):
@@ -673,6 +696,24 @@ class Scheduler:
                 and json.loads(r['outcome'] or '{}').get('status') == 'unknown']
         return self.repairs.pop() if self.repairs else None
 
+    def _preview(self, aid, tid, token):
+        # A separate checkpoint chain lets previews resume across batch boundaries.
+        self.job = -aid
+        self.chain = hashlib.sha256(token.encode())
+        try:
+            album = _edition(self.tidarr, self._catalog, {'id': tid})
+            state, body = 'ready', json.dumps(album)
+        except (_Failure, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            state, body = 'failed', None
+        with self.store.atomic():
+            self._batch_used(request=False)
+            self.db.execute('UPDATE manual_previews SET state=?,payload=? WHERE token=?', (state, body, token))
+            self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, -aid))
+
+    def _current(self, aid):
+        return self.db.execute(f"""SELECT id,json_extract(search,'$.manual') FROM ({LATEST_SQL})
+            WHERE album_id=? AND territory=?""", (aid, self.country)).fetchone()
+
     def tick(self):
         aid = None
         try:
@@ -686,6 +727,12 @@ class Scheduler:
                 repair = self._next_repair()
                 block = self._catalog_block()
                 spacing = self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0] > self.now()
+                if not block and not spacing:
+                    preview = self.db.execute("""SELECT album_id,tidal_id,token FROM manual_previews
+                        WHERE territory=? AND state='queued' ORDER BY rowid LIMIT 1""", (self.country,)).fetchone()
+                    if preview:
+                        self._preview(*preview)
+                        return 'running'
                 if repair:
                     pending = repair[:2]
                     preparing = bool(block or spacing or repair[2] > self.now())
@@ -700,6 +747,7 @@ class Scheduler:
                     self._state('idle')
                     return 'idle'
                 aid, fingerprint = pending
+                original = self._current(aid)
                 self.job, self.step = aid, None
                 self.chain = hashlib.sha256(json.dumps([self.country, aid, fingerprint, VERSION]).encode())
                 library = self._library(aid, fingerprint, fresh=bool(repair))
@@ -727,10 +775,26 @@ class Scheduler:
                     if preparing:
                         self._state('preparing_library')
                         return 'running'
-                    candidates, meta = collect(library, self.tidarr, self._catalog)
+                    if original and original[1] == 'confirmed':
+                        tid = self.store.inspect(original[0])['candidates'][0]['id']
+                        candidates = [_edition(self.tidarr, self._catalog, {'id': tid})]
+                        meta = dict(manual='confirmed')
+                    else:
+                        candidates, meta = collect(library, self.tidarr, self._catalog)
+                elif original and original[1] == 'confirmed' and gate != 'unavailable':
+                    candidates = self.store.inspect(original[0])['candidates']
+                    meta = dict(manual='confirmed')
                 now = self.now()
                 with self.store.atomic():
+                    if self._current(aid) != original:
+                        return 'running'
                     result = self.store.ingest(library, candidates, territory=self.country, observed_at=now, **meta)
+                    if result['status'] in ('incomplete', 'not_found'):
+                        self.db.execute('UPDATE manual_followups SET review_id=? WHERE album_id=? AND territory=?',
+                                        (result['snapshot_id'], aid, self.country))
+                    else:
+                        self.db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?',
+                                        (aid, self.country))
                     self.watch.refresh()
                     if gate == 'eligible':
                         self._batch_used(request=False)
