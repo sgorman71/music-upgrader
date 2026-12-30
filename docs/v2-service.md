@@ -8,6 +8,8 @@ With `--no-password`, anyone who can reach the portal can change watches, decisi
 
 ## Daily use
 
+Album headers open **View in Lidarr** and **Search in Tidarr** in new tabs. The Lidarr origin must be reachable from the browser. Older records without a saved MusicBrainz release group ID use one read from Lidarr when clicked. Removed records disable the Lidarr shortcut. Configure `--tidarr-search` with a `{query}` placeholder for the artist and album title. Direct edition links remain separate.
+
 Library hides records removed from the Lidarr inventory of albums with files. Old links retain the last known quality and history. **Tidarr search incomplete** means the saved search cannot establish a complete result set. **Tidarr edition details incomplete** means the search completed but edition metadata or tracks are missing. **No matching edition found in Tidarr** means a completed search yielded no matching edition. Check the tooltip or open the album for the reason and recheck status. Eligibility times are the earliest scheduled opportunity. Tidarr limits and other queued albums can delay the check.
 
 Library separates **Lidarr track coverage incomplete** (missing track records, counts or file links) from **Check Lidarr quality** (missing or unsupported file properties). The format beside the title describes the files on record. Discovery refreshes unverified imported albums from Lidarr even when the Tidarr budget is exhausted. Verified 24-bit FLAC albums skip catalog checks. **Awaiting Tidarr check** means the library copy is eligible and no catalog comparison has been recorded yet.

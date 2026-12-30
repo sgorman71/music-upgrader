@@ -256,7 +256,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         if tid and edition:
             return edition.replace('{id}', quote(str(tid), safe='')), 'Open edition in Tidarr'
         if search:
-            query = album['artist'] + ' ' + album['title']
+            query = ' '.join(filter(None, (album.get('artist'), album.get('title'))))
+            if not query:
+                return None
             return search.replace('{query}', quote(query, safe='')), 'Search Tidarr by artist and album'
         return None
 
@@ -384,6 +386,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             watch['label'] = watch_result(watch, data['decision'])
         return render_template('offline.html', view='album', data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),
+                               lidarr_link=url_for('lidarr_album', sid=sid) if cfg and cfg.enabled
+                               and 'lidarr_album' in app.view_functions and data['library'].get('available') is not False else None,
+                               search_link=handoff(data['library'], None),
                                link=handoff(data['library'], best and best['tidal_id']),
                                watch=watch, history=g.watch.history(*key))
 

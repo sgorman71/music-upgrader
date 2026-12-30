@@ -11,10 +11,12 @@ import stat
 import threading
 import time
 
-from flask import abort, redirect, render_template, request, session
+from flask import abort, g, redirect, render_template, request, session
 from waitress import serve
 from werkzeug.security import check_password_hash
 
+from .adapters import LidarrClient
+from .track_matching import mbid
 from .authentication import PasswordStore
 from .offline_portal import create_portal
 from .offline_store import EvidenceStore, VERSION
@@ -83,6 +85,29 @@ def create_app(database, *, password_hash=None, no_password=False, session_secre
                 if request.method not in ('GET', 'HEAD') and 'owner' not in session:
                     abort(403)
                 return redirect('/login', 303)
+
+        @app.get('/album/<sid>/lidarr')
+        def lidarr_album(sid):
+            if not sync_config or not sync_config.enabled:
+                abort(404)
+            try:
+                album = g.store.inspect(sid)['library']
+            except KeyError:
+                abort(404)
+            if album.get('available') is False:
+                abort(404)
+            client = LidarrClient(sync_config.lidarr_url, sync_config.lidarr_key)
+            identifier = mbid(album.get('musicbrainz_release_group_id'))
+            if not identifier:
+                try:
+                    record = client.album(album['id'])
+                except ValueError:
+                    return 'Could not open this album in Lidarr. Check Lidarr access and try again.', 502
+                if isinstance(record, dict) and record.get('id') == album['id']:
+                    identifier = mbid(record.get('foreignAlbumId'))
+            if not identifier:
+                return 'Lidarr has no album link for this record.', 404
+            return redirect(f'{client.base_url}/album/{identifier}', 303)
 
         @app.get('/healthz')
         def health():

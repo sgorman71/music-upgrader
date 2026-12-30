@@ -97,7 +97,14 @@
 {% if view=='album' %}
 {% set lib=data.library %}{% set d=data.decision %}
 <a href="/library">← Library</a>
-<h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {% if d.status=='unavailable' %}Last known quality · {% endif %}{{ quality(lib) }}</p>
+<div class="album-heading">
+<div><h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {% if d.status=='unavailable' %}Last known quality · {% endif %}{{ quality(lib) }}</p></div>
+<div class="album-links" role="group" aria-label="Album shortcuts">
+{% for label,href in [('View in Lidarr',lidarr_link),('Search in Tidarr',search_link[0] if search_link else none)] %}
+{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ label }} ↗</a>
+{% else %}<span aria-disabled="true" title="{{ 'Removed from Lidarr inventory' if loop.first and d.status=='unavailable' else 'Link unavailable for this record' }}">{{ label }} ↗</span>{% endif %}
+{% endfor %}
+</div></div>
 {% if request.args.get('stopped') and watch and not watch.active %}<p role="status">Stopped watching. Routine library checks continue.</p>{% endif %}
 {% if request.args.get('changed') %}<p role="alert">This comparison changed. Review the latest evidence before deciding again.</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Decision saved. <a href="/">Upgrades</a> · <a href="/review">Review queue</a></p>{% endif %}

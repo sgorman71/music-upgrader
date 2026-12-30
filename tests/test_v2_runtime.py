@@ -67,6 +67,37 @@ class RuntimeTests(unittest.TestCase):
         data = {'csrf': csrf, 'password': self.password}
         self.assertEqual(client.post('/login', data=data).status_code, 303)
 
+    def test_album_shortcuts(self):
+        from music_upgrader.v2_sync import SyncConfig
+        group = '1711c59f-2c12-4574-86a7-736aeff6c704'
+        self.settings.update(sync_config=SyncConfig('https://library.invalid', 'https://catalog.invalid',
+                                                   secrets.token_hex(), enabled=True, tidarr_limit=1),
+                             search='https://catalog.invalid/search/{query}',
+                             edition='https://catalog.invalid/album/{id}')
+        client = self.client()
+        self.login(client)
+        with EvidenceStore(self.database) as store:
+            def save(i, **kwargs):
+                return store.ingest(dict(library(), id=i, **kwargs), [], territory='US')['snapshot_id']
+            known = save(1, musicbrainz_release_group_id=group)
+            legacy = save(2, artist='A & B', title='C/D?')
+            removed = save(3, available=False)
+        with patch('music_upgrader.v2_runtime.LidarrClient.album') as lookup:
+            page = client.get('/album/' + legacy).text
+            self.assertIn('View in Lidarr', page)
+            self.assertIn('Search in Tidarr', page)
+            self.assertIn('https://catalog.invalid/search/A%20%26%20B%20C%2FD%3F', page)
+            def open_album(sid):
+                return client.get('/album/' + sid + '/lidarr')
+            self.assertEqual(open_album(known).location, 'https://library.invalid/album/' + group)
+            self.assertEqual(open_album(removed).status_code, 404)
+            lookup.assert_not_called()
+            lookup.return_value = dict(id=2, foreignAlbumId=group)
+            self.assertEqual(open_album(legacy).location, 'https://library.invalid/album/' + group)
+            lookup.assert_called_once_with(2)
+            lookup.return_value = dict(id=2, foreignAlbumId='//invalid')
+            self.assertEqual(open_album(legacy).status_code, 404)
+
     def test_green_icon_before_and_after_login(self):
         client = self.client()
         for path in ('/favicon.svg', '/favicon.ico'):
