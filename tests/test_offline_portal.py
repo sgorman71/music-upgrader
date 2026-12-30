@@ -107,6 +107,17 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn('Compare tracks', page)
         self.assertNotIn('Record request', page)
 
+    def test_imported_keep_preserves_catalog_explanation(self):
+        db = self.store._db
+        db.execute('CREATE TABLE v1_backlog(snapshot_id TEXT, decision TEXT, disposition TEXT)')
+        for sid, label in [(self.save(id=2), 'No matching edition found in Tidarr'),
+                           (self.save([candidate(5, tracks=[])], id=3), 'Tidarr edition details incomplete')]:
+            db.execute("INSERT INTO v1_backlog VALUES (?, 'keep_current', 'retained')", (sid,))
+            page = self.client.get('/album/' + sid).text
+            self.assertIn('Kept current files', page)
+            self.assertIn(label, page)
+            self.assertIn('No automatic check is scheduled', page)
+
     def test_imported_keep_decision_is_limited_to_its_snapshot(self):
         sid = self.save([candidate(4)])
         db = self.store._db

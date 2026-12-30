@@ -102,6 +102,7 @@
 {% if request.args.get('changed') %}<p role="alert">This comparison changed. Review the latest evidence before deciding again.</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Decision saved. <a href="/">Upgrades</a> · <a href="/review">Review queue</a></p>{% endif %}
 <article>
+{% if kept %}<p>Kept current files. New catalog evidence can change this assessment.</p>{% endif %}
 {% if state.upgrade or state.review %}
 {% for option in [state.upgrade,state.review] if option %}
 {% set kind='review' if option==state.review else 'recommend' %}
@@ -113,7 +114,6 @@
 <small>Quality is estimated from the catalog. Downloads happen in Tidarr. Lidarr updates your library.</small>
 {% if state.alternatives|length > 1 %}<details><summary>Other editions</summary>
 {% for other in state.alternatives if other!=best %}<p>{{ other.album.title }} · {{ tier(other) }} · {{ other.matched }} paired</p>{% endfor %}</details>{% endif %}
-{% elif kept %}<p>Kept current files in v1. New catalog evidence can change this assessment.</p>
 {% elif d.status=='no_upgrade' and best and best.catalog_tier in ('HIGH','LOW') and watch and watch.active %}
 <h2>Found on Tidal · Waiting for better quality</h2>
 <p>Your copy is {{ quality(lib) }}. Tidarr lists {{ best.album.title }}{% if best.album.version %} ({{ best.album.version }}){% endif %} as {{ tier(best) }}. No lossless improvement was identified.</p>
