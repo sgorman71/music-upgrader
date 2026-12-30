@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
 from .offline_discovery import _usable, compare
-from .offline_choices import initialize_manual, manual_choice, manual_preview, matching_queue, matching_signature
+from .offline_choices import (initialize_manual, manual_choice, manual_exception, manual_preview,
+                              matching_queue, matching_signature)
 from .offline_store import _explain
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
@@ -502,6 +503,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         if preview and preview['album']:
             album = preview['album']
             result = compare(data['library'], album)
+            preview['exception'] = manual_exception(album, result)
             preview['best'] = dict(_explain(data['library'], [album], {'results': [result]})[0], album=album)
         return render_template('offline.html', view='album', preview=preview, manual_review=bool(followup), data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),

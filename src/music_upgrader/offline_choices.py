@@ -229,6 +229,24 @@ def initialize_manual(db):
         state TEXT NOT NULL, payload TEXT, PRIMARY KEY(album_id,territory))""")
 
 
+def manual_exception(album, result):
+    """A submitted ID resolves album naming ambiguity, not recording or quality gaps."""
+    if result['missing']:
+        return f"{result['missing']} library tracks unpaired. Confirming may leave gaps."
+    if result['identity'] == 'conflict':
+        return 'The MusicBrainz release groups disagree.'
+    if result['credit_review']:
+        return 'The artist credits differ. Check that this is the intended recording.'
+    if result['compatibility'] != 'complete':
+        return 'Check the recording versions and track alignment.'
+    if any(x.get('available') is False or x.get('stream_ready') is False
+           for x in [album, *album['tracks']]):
+        return 'Tidarr reports that some or all of this edition is unavailable.'
+    if result['quality'] == 'unknown':
+        return 'The available quality information cannot establish whether this is an upgrade.'
+    return None
+
+
 def manual_preview(db, key):
     row = db.execute('SELECT tidal_id,token,state,payload FROM manual_previews WHERE album_id=? AND territory=?',
                      key).fetchone()

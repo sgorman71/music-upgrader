@@ -11,12 +11,12 @@ import time
 
 from .adapters import AdapterError, LidarrClient, MetadataRateLimited, TidarrCatalogClient, positive_id
 from .metadata import contiguous, reported, rows, summary, text, track, unique_tracks
-from .offline_discovery import eligibility, _usable
+from .offline_discovery import compare, eligibility, _usable
 from .offline_store import EvidenceStore, VERSION, _album
 from .policy import LOSSY
 from .offline_watch import Watchlist, LATEST_SQL
 from .v2_catalog import collect, _edition
-from .offline_choices import initialize_manual
+from .offline_choices import initialize_manual, manual_choice, manual_exception, manual_preview
 
 HOUR = 3600000
 DAY = 24 * HOUR
@@ -391,6 +391,7 @@ class Scheduler:
         if config.enabled:
             with store.atomic():
                 _budget_mode(self.db, config, self.now())
+        self.resume_previews = True
         self.repairs = None
         self.job = None
         self.step = None
@@ -719,6 +720,18 @@ class Scheduler:
                 and json.loads(r['outcome'] or '{}').get('status') == 'unknown']
         return self.repairs.pop() if self.repairs else None
 
+    def _finish_preview(self, aid, token):
+        current = self._current(aid)
+        preview = manual_preview(self.db, (aid, self.country))
+        if not current or not preview or preview['token'] != token or preview['state'] != 'ready':
+            return
+        library = self.store.inspect(current[0])['library']
+        album = preview['album']
+        if library.get('available') is False or manual_exception(album, compare(library, album)):
+            return
+        manual_choice(self.store, current[0], 'confirmed', token, '', self.now(), self.recheck)
+        self.watch.refresh()
+
     def _preview(self, aid, tid, token):
         # A separate checkpoint chain lets previews resume across batch boundaries.
         self.job = -aid
@@ -734,6 +747,8 @@ class Scheduler:
             self._batch_used(request=False)
             self.db.execute('UPDATE manual_previews SET state=?,payload=? WHERE token=?', (state, body, token))
             self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, -aid))
+            if state == 'ready':
+                self._finish_preview(aid, token)
 
     def _current(self, aid):
         return self.db.execute(f"""SELECT id,json_extract(search,'$.manual') FROM ({LATEST_SQL})
@@ -743,6 +758,14 @@ class Scheduler:
         aid = None
         try:
             self._gate()
+            if self.resume_previews:
+                # Reuse editions fetched by earlier versions. No new catalog reads.
+                pending = self.db.execute("SELECT album_id,token FROM manual_previews "
+                                          "WHERE territory=? AND state='ready'", (self.country,)).fetchall()
+                for album_id, token in pending:
+                    with self.store.atomic():
+                        self._finish_preview(album_id, token)
+                self.resume_previews = False
             due = self.db.execute('SELECT inventory_due FROM sync_state').fetchone()[0]
             first = self.db.execute('SELECT inventory FROM sync_cycle WHERE territory=?', (self.country,)).fetchone()[0]
             if first is None or due <= self.now():

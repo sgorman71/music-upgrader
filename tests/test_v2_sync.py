@@ -97,6 +97,60 @@ class SyncTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tidal_album_id(link, base)
 
+    def submit_match(self, agent=False):
+        import re
+        from music_upgrader.offline_portal import create_portal
+        self.start()
+        self.now += 2000
+        sid = self.latest()['decision']['snapshot_id']
+        client = create_portal(self.path).test_client()
+        path = '/review/missing?agent=1' if agent else '/album/' + sid
+        page = client.get(path).text
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        response = client.post(path if agent else '/manual/' + sid,
+                               data=dict(csrf=csrf, sid=sid, cutoff=0, action='lookup', album='9'),
+                               follow_redirects=True)
+        self.assertIn('Comparison queued' if agent else 'queued for comparison', response.text)
+        self.store._db.execute('DELETE FROM sync_cache')
+        return client
+
+    def assert_saved(self, outcome):
+        data = self.latest()
+        self.assertEqual(data['manual'], 'confirmed')
+        self.assertEqual(data['decision']['status'], outcome)
+        self.assertIsNone(self.store._db.execute('SELECT 1 FROM manual_previews').fetchone())
+
+    def test_manual_clean_bonus_edition_completes(self):
+        client = self.submit_match()
+        self.provider['/proxy/tidal/v1/albums/9'].update(
+            title='Alternate title (2022 Remaster)', artist={'name': 'B A N D'}, numberOfTracks=2)
+        tracks = self.provider['/proxy/tidal/v1/albums/9/tracks']
+        tracks['totalNumberOfItems'] = 2
+        tracks['items'].append(dict(tracks['items'][0], id=11, title='Bonus', trackNumber=2))
+        self.scheduler.tick()
+        self.assert_saved('recommend')
+        self.assertNotIn('Review manual match', client.get('/review?status=manual').text)
+
+    def test_agent_match_without_upgrade_completes(self):
+        self.provider['/proxy/tidal/v2/search']['albums'] = dict(totalNumberOfItems=0, items=[])
+        for item in (self.provider['/proxy/tidal/v1/albums/9'],
+                     self.provider['/proxy/tidal/v1/albums/9/tracks']['items'][0]):
+            item['mediaMetadata'] = {'tags': ['LOSSLESS']}
+        client = self.submit_match(agent=True)
+        self.scheduler.tick()
+        self.assert_saved('no_upgrade')
+        self.assertIn('End of pass', client.get('/review/missing?agent=1').text)
+
+    def test_resume_clean_preview_without_requests(self):
+        self.start()
+        self.store._db.execute("INSERT INTO manual_previews VALUES (1,'US',9,'prior','ready',?)",
+                               (json.dumps(self.latest()['candidates'][0]),))
+        before = len(self.calls)
+        self.restart()
+        self.scheduler.tick()
+        self.assert_saved('recommend')
+        self.assertEqual(len(self.calls), before)
+
     def test_manual_override_and_automatic_return(self):
         import re
         from music_upgrader.offline_portal import create_portal
