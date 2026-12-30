@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
+from .offline_discovery import _usable
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
 from .offline_store import EvidenceStore, VERSION
@@ -20,26 +21,27 @@ STATUS_HELP = {
     'review': 'Tidarr lists a possible improvement on the right. Check the track match before choosing this edition.',
     'no_upgrade': 'The album matches, but the catalog shows no quality improvement over your files.',
     'hires_unverified': 'The album matches in lossless quality. The saved catalog data cannot confirm Hi-Res availability.',
-    'incomplete': 'The search or edition details are incomplete. Discovery needs more information.',
-    'not_found': 'The completed search found no matching edition. Open the album to watch for one.',
+    'incomplete': 'The saved Tidarr search is incomplete. A match may still exist.',
+    'edition': 'A Tidarr edition is missing details needed for comparison.',
+    'not_found': 'No matching edition was identified in the completed Tidarr search. Watching is optional.',
     'ceiling': 'You already have 24-bit FLAC. Upgrader skips further searches for this album.',
     'unknown': 'File quality information is incomplete.',
     'coverage': 'The saved tracks and files cannot be paired one to one.',
     'pending': 'Library quality is confirmed. The catalog comparison is pending.',
-    'unavailable': 'The library copy is unavailable for comparison.',
+    'unavailable': 'This record is no longer in the Lidarr inventory of albums with files. The quality shown is historical.',
     'error': 'The service could not finish checking this album.',
 }
 LABELS = dict(saved='No action needed', recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
-              review='Needs review', incomplete='Incomplete evidence',
-              not_found='Not found', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
-              coverage='Incomplete track coverage', pending='Awaiting catalog check',
-              unavailable='Library unavailable', error='Service error')
-REASONS = dict(pending=STATUS_HELP['pending'], hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
+              review='Needs review', incomplete='Tidarr search incomplete',
+              edition='Tidarr edition details incomplete', not_found='No matching edition found in Tidarr', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
+              coverage='Lidarr track coverage incomplete', pending='Awaiting Tidarr check',
+              unavailable='Removed from Lidarr inventory', error='Service error')
+REASONS = dict(unavailable=STATUS_HELP['unavailable'], pending=STATUS_HELP['pending'], hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
                quality_unknown='Catalog or file quality is uncertain.',
                search_incomplete='The full search result list was not saved.',
                candidate_incomplete='Some editions lack complete evidence.',
                ceiling='Already at the 24-bit FLAC ceiling. Discovery paused.',
-               not_found='No match in the complete saved search.',
+               not_found=STATUS_HELP['not_found'],
                tracks_review='Check the recording versions before choosing this edition.',
                tracks_incomplete='Some original tracks are missing.',
                artist_credit='Check the artist credit.',
@@ -50,8 +52,13 @@ REASONS = dict(pending=STATUS_HELP['pending'], hires_unverified='This saved loss
 
 def library_status(row, album):
     """Explain the saved gate without changing the matching evidence."""
-    if row['status'] == 'incomplete' and row['search_complete'] is None and not row['candidate_count']:
-        row.update(status='pending', reason='pending')
+    if row['status'] == 'incomplete':
+        if row['search_complete'] is None and not row['candidate_count']:
+            row.update(status='pending', reason='pending')
+        elif not _usable(album, album.get('tracks') or []):
+            row.update(status='coverage', explanation='Lidarr track titles or positions are missing or inconsistent.')
+        elif row['reason'] == 'candidate_incomplete':
+            row.update(status='edition')
         return
     if row['status'] != 'unknown':
         return
@@ -90,6 +97,61 @@ def library_status(row, album):
     row.update(status='coverage', explanation=issue)
 
 
+def explain_catalog(row, data):
+    if row['status'] == 'incomplete':
+        total, saved = data.get('search_total'), row['candidate_count']
+        if total is not None and saved < total:
+            row['explanation'] = f'Only {saved} of {total} reported Tidarr results were saved. A match may still exist.'
+        else:
+            row['explanation'] = STATUS_HELP['incomplete']
+    elif row['status'] == 'edition':
+        gaps = []
+        for item in data['results']:
+            if item['reason'] == 'missing_metadata':
+                gaps.append('album ID, artist or title')
+            elif item.get('compatibility') == 'unknown':
+                gaps.append('complete track list with titles and positions')
+        row['explanation'] = ('Missing or invalid Tidarr edition details — ' + ', '.join(dict.fromkeys(gaps))
+                              + '.' if gaps else STATUS_HELP['edition'])
+    elif row['status'] == 'not_found':
+        row['explanation'] = (STATUS_HELP['not_found'] if row['candidate_count'] else
+                              'Tidarr returned no albums for this search. Watching is optional.')
+
+
+def follow_up(rows, cfg):
+    """Report the same per-album holds and deadlines the scheduler uses."""
+    from .v2_sync import _work, _timing, status, WAIT_FOR_CHANGE
+    targets = {r['snapshot_id']: r for r in rows if r['status'] in
+               ('coverage', 'unknown', 'pending', 'incomplete', 'edition', 'not_found')}
+    if not targets:
+        return
+    for r in targets.values():
+        r['next_step'] = 'No automatic check is scheduled for this record.'
+    if not cfg or not cfg.enabled:
+        return
+    info = status(g.store, cfg, now=g.now)
+    for item in _work(g.store._db, cfg.territory.upper()):
+        row = targets.get(item['id'])
+        if not row:
+            continue
+        due, _ = _timing(item, g.watch.enabled, g.watch.discovery_due)
+        if item['held']:
+            message = 'Automatic checks are on hold for this album.'
+        elif info['paused']:
+            message = 'Discovery is paused. Check Settings to resume.'
+        elif due == WAIT_FOR_CHANGE:
+            message = 'Waiting for a Lidarr library change.'
+        elif info['tidarr_used'] >= cfg.tidarr_limit and not cfg.rolling_24h:
+            message = 'Tidarr request limit reached. Check discovery settings.'
+        else:
+            if row['status'] not in ('coverage', 'unknown'):
+                due = max(due, info['budget_due'] or 0, info['until_ms'], info['batch_until'])
+            if due > g.now:
+                row['eligible_at'] = due
+            message = 'Automatic recheck scheduled. No action needed.' if due > g.now else 'Queued for automatic checking. No action needed.'
+        row['next_step'] = message
+
+
 def quality(album):
     labels = set()
     for item in album.get('files') or []:
@@ -105,6 +167,14 @@ def validate_link(template, token):
     if (parts.scheme not in ('http', 'https') or not parts.hostname or parts.username is not None
             or token in parts.netloc or token not in template or '\\' in template):
         raise ValueError('Invalid Tidarr URL template')
+
+
+def watch_result(watch, decision):
+    if watch.get('active') and watch['decision'] == 'not_found':
+        return 'Waiting for a matching edition in Tidarr'
+    label = LABELS[decision['status']]
+    previous = watch['label'].partition(' · Previously: ')[2]
+    return label + (' · Previously: ' + previous if previous else '')
 
 
 def watch_label(watch, state):
@@ -228,7 +298,15 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             total = g.watch.list_count(missing=status == 'missing')
             rows = loader(offset=offset, limit=PAGE_SIZE)
             for row in rows:
-                if row['decision'] in ('recommend', 'review', 'no_upgrade'):
+                if row.get('status') == 'error':
+                    continue
+                if row['decision'] == 'not_found':
+                    row['label'] = watch_result(row, {'status': 'not_found'})
+                elif row['decision'] in ('incomplete', 'unknown', 'unavailable'):
+                    data = g.store.inspect(row['snapshot_id'])
+                    library_status(data['decision'], data['library'])
+                    row['label'] = watch_result(row, data['decision'])
+                elif row['decision'] in ('recommend', 'review', 'no_upgrade'):
                     row['label'] = watch_label(row, choices(g.store, g.store.inspect(row['snapshot_id'])))
         elif view in ('upgrades', 'review'):
             rows, counts = action_rows(view, offset)
@@ -238,7 +316,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             db.create_function('fold', 1, lambda s: (s or '').casefold())
             query = f"""SELECT s.id,a.metadata,d.outcome FROM ({LATEST_SQL}) s
                 JOIN albums a ON a.digest=s.library JOIN decisions d ON d.snapshot_id=s.id
-                WHERE d.version=? AND (?='' OR instr(fold(json_extract(a.metadata,'$.artist') || ' ' ||
+                WHERE d.version=? AND json_extract(d.outcome,'$.status')!='unavailable'
+                AND (?='' OR instr(fold(json_extract(a.metadata,'$.artist') || ' ' ||
                     json_extract(a.metadata,'$.title')),?))
                 ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id"""
             for sid, metadata, outcome in db.execute(query, (VERSION, q, q.casefold())):
@@ -260,6 +339,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 if status and status != row['status']:
                     continue
                 if offset <= total < offset + PAGE_SIZE:
+                    if row['status'] in ('incomplete', 'edition', 'not_found'):
+                        explain_catalog(row, g.store.inspect(sid))
                     rows.append(dict(row, library=json.loads(metadata)))
                 total += 1
         pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -267,7 +348,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             return redirect(url_for('home', view=view, page=pages, q=q, status=status), 303)
         sync = coverage = None
         cfg = app.config.get('SYNC_CONFIG')
-        if view != 'library':
+        if view == 'library':
+            follow_up(rows, cfg)
+        else:
             from .v2_sync import progress, status as sync_status
             coverage = progress(g.store, cfg)
             if cfg and cfg.enabled:
@@ -288,13 +371,17 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         key = data['library']['id'], data['territory']
         state = choices(g.store, data)
         watch = g.watch.get(*key)
-        if watch:
+        if watch and watch['status'] != 'error':
             watch['label'] = watch_label(watch, state)
         review = state['review']
         best = state['upgrade'] or review or best_result(data)
         cfg = app.config.get('SYNC_CONFIG')
         from .v2_sync import progress
         library_status(data['decision'], data['library'])
+        explain_catalog(data['decision'], data)
+        follow_up([data['decision']], cfg)
+        if watch and watch['status'] != 'error' and data['decision']['status'] in ('pending','incomplete','edition','coverage','unknown','unavailable','not_found'):
+            watch['label'] = watch_result(watch, data['decision'])
         return render_template('offline.html', view='album', data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),
                                link=handoff(data['library'], best and best['tidal_id']),

@@ -13,6 +13,9 @@
 {% if name=='confirm' %}<label><input type="checkbox" name="submitted" value="yes" required> I submitted this request outside Upgrader.</label>{% endif %}
 <button>{{ text }}</button></form>
 {% endmacro %}
+{% macro followup(row) -%}
+{% if row.next_step %}{{ row.next_step }}{% if row.eligible_at %} Eligible from {{ row.eligible_at|local_time }}.{% endif %}{% endif %}
+{%- endmacro %}
 {% macro outcome(status,reason) -%}
 {{ 'Matched · Hi-Res unverified' if reason=='hires_unverified' else labels[status] }}
 {%- endmacro %}
@@ -62,7 +65,7 @@
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }}</p>{% endif %}
 <p>{{ coverage.total }} albums{{ ' · Last known inventory' if not coverage.inventory_current }} · {{ coverage.checked }} checked · {{ coverage.ceiling }} at 24-bit FLAC</p>
 {% if coverage.total %}<progress aria-label="Assessed or at quality ceiling" max="{{ coverage.total }}" value="{{ coverage.checked + coverage.ceiling }}"></progress>{% endif %}
-<p>{{ coverage.pending }} pending or stale · {{ coverage.incomplete }} incomplete · {{ coverage.unknown }} unknown or unavailable</p>
+<p>{{ coverage.pending }} pending or stale · {{ coverage.incomplete }} incomplete checks · {{ coverage.unknown }} with missing Lidarr details</p>
 <small>Last inventory · {{ coverage.last_inventory|local_time }} · Last completed check · {{ coverage.last_check|local_time }}</small>
 {% if coverage.next_run %}<small>Next scheduled work · {{ coverage.next_run|local_time }}</small>{% endif %}
 {% if coverage.oldest_pending %}<small>Oldest pending · {{ coverage.oldest_pending|local_time }}</small>{% endif %}
@@ -73,7 +76,7 @@
 {% if best %}
 <p><strong>{{ best.album.title }}{% if best.album.version %} ({{ best.album.version }}){% endif %}</strong> · {{ tier(best) }}</p>
 {% if best.compatibility=='unknown' %}
-<p>Complete track list unavailable. Track coverage is unverified.</p>
+<p>Complete track list unavailable for comparison. Track coverage is unverified.</p>
 {% else %}
 <p>{{ best.matched }} of {{ best.matched + best.missing }} tracks paired · {{ best.extra }} extra
 {% if best.compatibility=='review' or best.variants or best.album_variant %} · Check recording versions{% endif %}
@@ -94,7 +97,7 @@
 {% if view=='album' %}
 {% set lib=data.library %}{% set d=data.decision %}
 <a href="/library">← Library</a>
-<h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {{ quality(lib) }}</p>
+<h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {% if d.status=='unavailable' %}Last known quality · {% endif %}{{ quality(lib) }}</p>
 {% if request.args.get('stopped') and watch and not watch.active %}<p role="status">Stopped watching. Routine library checks continue.</p>{% endif %}
 {% if request.args.get('changed') %}<p role="alert">This comparison changed. Review the latest evidence before deciding again.</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Decision saved. <a href="/">Upgrades</a> · <a href="/review">Review queue</a></p>{% endif %}
@@ -119,12 +122,13 @@
 {% else %}
 <h2>{{ 'No action needed' if d.status in ('review','recommend') else outcome(d.status,d.reason) }}</h2>
 {% if d.status not in ('review','recommend') %}<p>{{ d.explanation or reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>{% endif %}
+{% if d.next_step %}<p>{{ followup(d) }}</p>{% endif %}
 {% if best and d.status not in ('not_found','review','recommend') %}
 {{ match(best,none,d.status) }}{{ compare(lib,best) }}
 {% endif %}
 {% endif %}
 {% if data.results|selectattr('reason','equalto','missing_metadata')|list %}
-<small>Some editions were excluded because their metadata was incomplete.</small>{% endif %}
+<small>Some editions were excluded because their Tidarr metadata was incomplete.</small>{% endif %}
 {% if d.status=='no_upgrade' and data.results|selectattr('compatibility','defined')|selectattr('compatibility','equalto','unknown')|list %}
 <small>Some other editions lack track lists. Their saved metadata showed no further candidates.</small>{% endif %}
 <small>Checked · {{ data.observed_at|local_time }}</small>
@@ -137,7 +141,7 @@
 <p>{{ watch.label }}</p>{{ deadline(watch.next_check_at) }}
 {{ action('stop','Stop watching') }}
 <small>Stopping this watch keeps routine library checks enabled.</small>
-{% elif d.status!='ceiling' %}{{ action('watch','Watch album') }}{% endif %}
+{% elif d.status not in ('ceiling','unavailable') %}{{ action('watch','Watch album') }}{% endif %}
 {% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|local_time }}</p>
 {% elif d.status=='not_found' %}
 <a href="https://airtable.com/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe" target="_blank" rel="noopener noreferrer">Open Tidal request form ↗</a>
@@ -171,11 +175,11 @@
 {% if view=='library' %}
 <form class="filter"><input aria-label="Artist or album" placeholder="Artist or album" name="q" value="{{ q }}">
 <select name="status" aria-label="Discovery status"><option value="">All outcomes</option>
-{% for code,label in labels.items() if code not in ('error','saved') %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+{% for code,label in labels.items() if code not in ('error','saved','unavailable') %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button>Filter</button></form>
 {% elif view=='watchlist' %}
 <nav class="tabs" aria-label="Watchlist sections"><a href="/watchlist" {% if status!='missing' %}aria-current="page"{% endif %}>Watching &amp; requested</a>
-<a href="/watchlist?status=missing" {% if status=='missing' %}aria-current="page"{% endif %}>Missing from Tidal</a></nav>
+<a href="/watchlist?status=missing" {% if status=='missing' %}aria-current="page"{% endif %}>No match in Tidarr</a></nav>
 <p>{{ 'Open an album to request it. Requests are optional.' if status=='missing' else 'Availability changes stay here. Better editions appear in Upgrades.' }}</p>
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }} <a href="/settings">Discovery settings</a></p>{% endif %}
 {% else %}
@@ -198,7 +202,7 @@
 {% if view=='library' %}<span class="hint" tabindex="0" aria-describedby="hint-{{ loop.index }}">{% endif %}
 {% if row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>
 {% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}
-{% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ row.explanation or status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }}</span></span>{% endif %}
+{% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ row.explanation or status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }} {{ followup(row) }}</span></span>{% endif %}
 {% endif %}</div>
 {% if row.best %}{{ match(row.best,row.link,row.status) }}
 {% if row.revision %}{{ compare(lib,row.best,view=='review') }}{{ controls(row.snapshot_id,row.revision,row.best,row.status) }}{% endif %}
@@ -212,7 +216,7 @@
 {% if coverage.unfinished %}<p>{{ coverage.unfinished }} albums still need evidence or a fresh check. No manual matching needed.</p>{% endif %}
 {% if counts.review %}<a href="/review">Review {{ counts.review }} possible improvements →</a>
 {% elif coverage.blocker %}<a href="/settings">Check discovery status →</a>{% endif %}{% endif %}
-{% elif view=='review' %}<h2>Nothing needs your judgment</h2><p>Incomplete searches stay in Library until there is enough evidence.</p>
+{% elif view=='review' %}<h2>Nothing needs your judgment</h2><p>Incomplete Tidarr searches stay in Library until there is enough evidence.</p>
 {% elif view=='watchlist' %}No albums in this group. <a href="/library">Browse library</a>
 {% else %}No albums on this page. <a href="/library">Clear filters</a>{% endif %}</article>{% endfor %}
 {% if pages > 1 %}

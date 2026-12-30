@@ -54,8 +54,8 @@ class PortalTests(unittest.TestCase):
         unrelated = dict(id=8, artist='XYZ', title=None)
         known = candidate(9, catalog_quality='LOSSLESS')
         for items, label in [([unrelated, known], 'Matched · Hi-Res unverified'),
-                             ([unrelated], 'Incomplete evidence'),
-                             ([unrelated, candidate(9)], 'Incomplete evidence')]:
+                             ([unrelated], 'Tidarr edition details incomplete'),
+                             ([unrelated, candidate(9)], 'Tidarr edition details incomplete')]:
             with self.subTest(label=label):
                 sid = self.save(items)
                 data = self.store.inspect(sid)
@@ -78,7 +78,7 @@ class PortalTests(unittest.TestCase):
         self.assertFalse(self.store.inspect(sid)['decision']['evidence_complete'])
         sid = self.save([dict(summary, catalog_quality='HI_RES_LOSSLESS'), known])
         page = self.client.get('/album/' + sid).text
-        self.assertIn('Incomplete evidence', page)
+        self.assertIn('Tidarr edition details incomplete', page)
         self.assertNotIn('rule them out as upgrades', page)
 
     def test_tag_aware_result_and_legacy_warning_in_library_and_detail(self):
@@ -132,7 +132,7 @@ class PortalTests(unittest.TestCase):
     def test_incomplete_history_theme_and_boundaries(self):
         sid = self.save(complete=False, title='<script>long</script>' * 10)
         page = self.client.get('/album/' + sid).text
-        self.assertIn('Incomplete evidence', page)
+        self.assertIn('Tidarr search incomplete', page)
         self.assertNotIn('Record request', page)
         self.assertNotIn('<script>', page)
         csrf = re.search('name="csrf" value="(.*?)"', page)[1]
@@ -154,8 +154,41 @@ class PortalTests(unittest.TestCase):
         self.assertIn('sample rate', self.client.get('/album/' + sid).text)
         self.assertIn('Missing rate', self.client.get('/library?status=unknown').text)
         sid = self.save(id=3, complete=None, title='Ready')
-        self.assertIn('Awaiting catalog check', self.client.get('/album/' + sid).text)
+        self.assertIn('Awaiting Tidarr check', self.client.get('/album/' + sid).text)
         self.assertIn('Ready', self.client.get('/library?status=pending').text)
+
+    def test_obsolete_snapshot_hidden_before_pagination_but_preserved(self):
+        old = self.save(title='Broken Promises', available=False)
+        current = self.save(id=2, title='Broken Promises')
+        for i in range(3, 17):
+            self.save(id=i)
+        page = self.client.get('/library').text
+        self.assertNotIn(old, page)
+        self.assertIn(current, page)
+        self.assertEqual(page.count('<article>'), 15)
+        self.assertNotIn('Page number', page)
+        self.assertNotIn(old, self.client.get('/library?status=unavailable').text)
+        history = self.client.get('/album/' + old).text
+        self.assertIn('Removed from Lidarr inventory', history)
+        self.assertIn('Last known quality', history)
+        self.assertNotIn('Watch album', history)
+
+    def test_catalog_sources_and_filters(self):
+        search = self.store.ingest(library(), [candidate(8)], territory='US', search_total=7,
+                                   search_complete=False)['snapshot_id']
+        edition = self.save([candidate(6, tracks=[])], id=2)
+        negative = self.save(id=3)
+        for status, sid, message in [
+                ('incomplete', search, 'Only 1 of 7 reported Tidarr results'),
+                ('edition', edition, 'complete track list with titles'),
+                ('not_found', negative, 'Tidarr returned no albums')]:
+            page = self.client.get('/library?status=' + status).text
+            self.assertEqual(page.count('<article>'), 1)
+            self.assertIn(sid, page)
+            self.assertIn(message, page)
+            detail = self.client.get('/album/' + sid).text
+            self.assertIn(message, detail)
+            self.assertIn('No automatic check is scheduled', detail)
 
     def test_new_york_display_across_clock_changes(self):
         display = self.app.jinja_env.filters['local_time']

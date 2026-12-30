@@ -8,7 +8,9 @@ With `--no-password`, anyone who can reach the portal can change watches, decisi
 
 ## Daily use
 
-Library separates **Incomplete track coverage** (missing track records, counts or file links) from **Check Lidarr quality** (missing or unsupported file properties). The format beside the title describes the files on record. Discovery refreshes unverified imported albums from Lidarr even when the Tidarr budget is exhausted. Verified 24-bit FLAC albums skip catalog checks. **Awaiting catalog check** means the library copy is eligible and no catalog comparison has been recorded yet.
+Library hides records removed from the Lidarr inventory of albums with files. Old links retain the last known quality and history. **Tidarr search incomplete** means the saved search cannot establish a complete result set. **Tidarr edition details incomplete** means the search completed but edition metadata or tracks are missing. **No matching edition found in Tidarr** means a completed search yielded no matching edition. Check the tooltip or open the album for the reason and recheck status. Eligibility times are the earliest scheduled opportunity. Tidarr limits and other queued albums can delay the check.
+
+Library separates **Lidarr track coverage incomplete** (missing track records, counts or file links) from **Check Lidarr quality** (missing or unsupported file properties). The format beside the title describes the files on record. Discovery refreshes unverified imported albums from Lidarr even when the Tidarr budget is exhausted. Verified 24-bit FLAC albums skip catalog checks. **Awaiting Tidarr check** means the library copy is eligible and no catalog comparison has been recorded yet.
 
 All portal timestamps use America/New_York and show EST or EDT for the displayed date. Stored timestamps and scheduling intervals are unchanged.
 
@@ -18,7 +20,7 @@ Upgrades compares your files with catalog quality. Open the edition in Tidarr to
 
 Review shows recording ambiguities with a possible quality gain. Accept confirms identity only. Reject removes that candidate. Skip defers for seven days. Open an album in Library to undo a decision. Changed evidence can invalidate previous choices.
 
-Watchlist tracks explicit watches and external requests. Missing from Tidal lists complete negative searches. The external form opens separately. Confirm submission only after sending it yourself. A lossy match without a quality improvement stays quiet and scheduled. Stop watching ends special monitoring and preserves request history. Ordinary discovery continues.
+Watchlist tracks explicit watches and external requests. **No match in Tidarr** lists complete negative searches. The external form opens separately. Confirm submission only after sending it yourself. A lossy match without a quality improvement stays quiet and scheduled. Stop watching ends special monitoring and preserves request history. Ordinary discovery continues.
 
 The homepage separates pending, incomplete and unknown evidence from checked albums and the quality ceiling. Settings shows provider usage and delays. The default limits are cumulative across restarts. Pause and resume never replenish them. Only enable the optional `--rolling-24h` flag with separately approved recurring allowances. Only Tidarr has a request budget. Lidarr counts are informational. Existing charges carry over conservatively. Cached evidence can keep the interface useful while work is paused. Use the portal controls instead of an external writer against live SQLite.
 

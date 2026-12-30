@@ -142,6 +142,19 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 4)
         self.assertTrue(all(p.startswith('/api/v1/') for p in self.calls))
 
+    def test_library_explains_scheduled_and_paused_checks(self):
+        from music_upgrader.offline_portal import create_portal
+        self.seed_missing_tracks(16)
+        app = create_portal(self.path)
+        app.config['SYNC_CONFIG'] = self.config
+        client = app.test_client()
+        self.assertIn('Tidarr request limit reached', client.get('/library').text)
+        set_paused(self.store, True)
+        self.assertIn('Discovery is paused', client.get('/library').text)
+        set_paused(self.store, False)
+        self.store._db.execute('UPDATE sync_state SET tidarr_used=0')
+        self.assertIn('Queued for automatic checking', client.get('/library').text)
+
     def test_repair_ceiling_at_catalog_limit(self):
         self.seed_missing_tracks(24)
         self.assertEqual(self.latest()['decision']['status'], 'ceiling')
