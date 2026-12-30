@@ -1,4 +1,5 @@
 """Local-only portal exercises using synthetic evidence."""
+from datetime import datetime
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -141,6 +142,20 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.client.get('/', headers={'Host': 'evil.invalid'}).status_code, 400)
         for path in ['/plans', '/download', '/import', '/verify', '/api']:
             self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_new_york_display_across_clock_changes(self):
+        display = self.app.jinja_env.filters['local_time']
+        self.assertEqual(display(None), '—')
+        for instant, expected in [
+            ('2026-03-08T06:59Z', '08 Mar 2026 · 01:59 EST'),
+            ('2026-03-08T07:00Z', '08 Mar 2026 · 03:00 EDT'),
+            ('2026-11-01T05:59Z', '01 Nov 2026 · 01:59 EDT'),
+            ('2026-11-01T06:00Z', '01 Nov 2026 · 01:00 EST'),
+            ('2027-01-01T02:00Z', '31 Dec 2026 · 21:00 EST'),
+        ]:
+            with self.subTest(instant=instant):
+                ms = int(datetime.fromisoformat(instant).timestamp() * 1000)
+                self.assertEqual(display(ms), expected)
 
     def test_pagination_and_filter(self):
         for i in range(32):

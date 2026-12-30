@@ -8,6 +8,8 @@ With `--no-password`, anyone who can reach the portal can change watches, decisi
 
 ## Daily use
 
+All portal timestamps use America/New_York and show EST or EDT for the displayed date. Stored timestamps and scheduling intervals are unchanged.
+
 Album lists show up to 15 results per page. Enter a page number and press Enter to jump while keeping filters. Hover over or focus a Library result’s status to see its meaning. The shaded Watchlist tab marks the selected group.
 
 Upgrades compares your files with catalog quality. Open the edition in Tidarr to download it, or keep your current copy to hide that offer. A click never confirms an import. After Lidarr reports a library change, discovery reevaluates file quality. Verified 24-bit FLAC albums skip catalog work.

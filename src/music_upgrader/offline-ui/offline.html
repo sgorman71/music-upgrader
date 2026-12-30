@@ -54,7 +54,7 @@
 {% endmacro %}
 {% macro deadline(at) %}
 {% if coverage.blocker %}<small>{{ coverage.blocker }}</small>{% endif %}
-{% if at %}<small>{{ 'Queued since' if at <= g.now else 'Next check due' }} · {{ at|utc }}</small>{% endif %}
+{% if at %}<small>{{ 'Queued since' if at <= g.now else 'Next check due' }} · {{ at|local_time }}</small>{% endif %}
 {% endmacro %}
 {% macro discovery() %}
 <section class="coverage">
@@ -63,9 +63,9 @@
 <p>{{ coverage.total }} albums{{ ' · Last known inventory' if not coverage.inventory_current }} · {{ coverage.checked }} checked · {{ coverage.ceiling }} at 24-bit FLAC</p>
 {% if coverage.total %}<progress aria-label="Assessed or at quality ceiling" max="{{ coverage.total }}" value="{{ coverage.checked + coverage.ceiling }}"></progress>{% endif %}
 <p>{{ coverage.pending }} pending or stale · {{ coverage.incomplete }} incomplete · {{ coverage.unknown }} unknown or unavailable</p>
-<small>Last inventory · {{ coverage.last_inventory|utc }} · Last completed check · {{ coverage.last_check|utc }}</small>
-{% if coverage.next_run %}<small>Next scheduled work · {{ coverage.next_run|utc }}</small>{% endif %}
-{% if coverage.oldest_pending %}<small>Oldest pending · {{ coverage.oldest_pending|utc }}</small>{% endif %}
+<small>Last inventory · {{ coverage.last_inventory|local_time }} · Last completed check · {{ coverage.last_check|local_time }}</small>
+{% if coverage.next_run %}<small>Next scheduled work · {{ coverage.next_run|local_time }}</small>{% endif %}
+{% if coverage.oldest_pending %}<small>Oldest pending · {{ coverage.oldest_pending|local_time }}</small>{% endif %}
 {% if coverage.held %}<small>{{ coverage.held }} on hold</small>{% endif %}
 </section>
 {% endmacro %}
@@ -127,9 +127,9 @@
 <small>Some editions were excluded because their metadata was incomplete.</small>{% endif %}
 {% if d.status=='no_upgrade' and data.results|selectattr('compatibility','defined')|selectattr('compatibility','equalto','unknown')|list %}
 <small>Some other editions lack track lists. Their saved metadata showed no further candidates.</small>{% endif %}
-<small>Checked · {{ data.observed_at|utc }}</small>
+<small>Checked · {{ data.observed_at|local_time }}</small>
 {% if state.history %}<details open><summary>Decision history</summary>
-{% for item in state.history %}<div class="line"><span>{{ {'keep':'Kept current files','accept':'Edition accepted','reject':'Different recording','skip':'Skipped for 7 days','undo':'Decision undone'}[item.action] }} · {{ item.created_at|utc if item.created_at else 'Imported preference' }}{% if item.until_ms %} · Until {{ item.until_ms|utc }}{% endif %}</span>
+{% for item in state.history %}<div class="line"><span>{{ {'keep':'Kept current files','accept':'Edition accepted','reject':'Different recording','skip':'Skipped for 7 days','undo':'Decision undone'}[item.action] }} · {{ item.created_at|local_time if item.created_at else 'Imported preference' }}{% if item.until_ms %} · Until {{ item.until_ms|local_time }}{% endif %}</span>
 {% if item.active %}{{ decide(d.snapshot_id,state.revision,'undo',item.id,'Undo') }}{% endif %}</div>{% endfor %}</details>{% endif %}
 </article>
 <article><h2>Watchlist</h2>
@@ -138,13 +138,13 @@
 {{ action('stop','Stop watching') }}
 <small>Stopping this watch keeps routine library checks enabled.</small>
 {% elif d.status!='ceiling' %}{{ action('watch','Watch album') }}{% endif %}
-{% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|utc }}</p>
+{% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|local_time }}</p>
 {% elif d.status=='not_found' %}
 <a href="https://airtable.com/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe" target="_blank" rel="noopener noreferrer">Open Tidal request form ↗</a>
 {{ action('confirm','Record request and watch') }}{% endif %}
 <small>Watching never submits a request. <a href="/settings">Discovery settings</a></small>
 {% if history %}<details><summary>History</summary>{% for item in history %}
-<p>{{ item.event|replace('_',' ')|capitalize }} · {{ item.at|utc }}</p>{% endfor %}</details>{% endif %}
+<p>{{ item.event|replace('_',' ')|capitalize }} · {{ item.at|local_time }}</p>{% endfor %}</details>{% endif %}
 </article>
 {% else %}
 <h1>{{ view|title }}</h1>
@@ -155,8 +155,8 @@
 <option value="{{ key }}" {% if key==g.theme %}selected{% endif %}>{{ key|title }}</option>{% endfor %}</select></label><button>Save</button></form></article>
 <article><h2>Discovery</h2>
 {% if sync %}
-<p>{{ 'Paused' if sync.paused else sync.state|replace('_',' ')|capitalize }} · Last sync {{ sync.last_sync|utc }}</p>
-{% if sync.state in ('batch_wait','cooldown') %}<p>Next Tidarr check · {{ [sync.batch_until,sync.until_ms]|max|utc }}</p>{% endif %}
+<p>{{ 'Paused' if sync.paused else sync.state|replace('_',' ')|capitalize }} · Last sync {{ sync.last_sync|local_time }}</p>
+{% if sync.state in ('batch_wait','cooldown') %}<p>Next Tidarr check · {{ [sync.batch_until,sync.until_ms]|max|local_time }}</p>{% endif %}
 {% if sync.albums_per_batch %}<p>Tidarr checks · {{ sync.request_spacing_seconds }} seconds apart · Up to {{ sync.albums_per_batch }} albums or {{ sync.requests_per_batch }} requests per batch</p>
 <p>Between batches · {{ sync.wait_min_minutes }}–{{ sync.wait_max_minutes }} minutes · Recheck after {{ sync.recheck_days }} days</p>{% endif %}
 <p>Lidarr · {{ sync.prepared }} albums prepared for Tidarr</p>
@@ -191,9 +191,9 @@
 <article><div class="line"><div><a href="/album/{{ row.snapshot_id }}"><strong>{{ lib.title }}</strong></a>
 <small>{{ lib.artist }} · {{ row.territory }}{% if row.kept %} · Kept current files{% endif %}{% if view!='watchlist' and not row.best %} · {{ quality(lib) }}{% endif %}</small></div>
 {% if view=='watchlist' %}<div>{{ row.label }}
-{% if row.requested_at %}<small>Requested · {{ row.requested_at|utc }}</small>{% endif %}
+{% if row.requested_at %}<small>Requested · {{ row.requested_at|local_time }}</small>{% endif %}
 {% if row.reason=='hires_unverified' %}<small>{{ outcome(row.decision,row.reason) }}</small>{% endif %}
-{% if row.next_check_at %}<small>{{ 'Queued since' if row.next_check_at<=g.now else 'Next check due' }} · {{ row.next_check_at|utc }}</small>{% endif %}</div>
+{% if row.next_check_at %}<small>{{ 'Queued since' if row.next_check_at<=g.now else 'Next check due' }} · {{ row.next_check_at|local_time }}</small>{% endif %}</div>
 {% else %}
 {% if view=='library' %}<span class="hint" tabindex="0" aria-describedby="hint-{{ loop.index }}">{% endif %}
 {% if row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>

@@ -1,9 +1,10 @@
 """Loopback-only discovery UI. No v1 service or download endpoints."""
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 import secrets
 from urllib.parse import quote, urlsplit
+from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
@@ -83,8 +84,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     token = secrets.token_hex(32)
     app.jinja_env.globals.update(labels=LABELS, status_help=STATUS_HELP, reasons=REASONS, csrf=token, quality=quality,
                                   search=bool(search), edition=bool(edition), version=VERSION)
-    app.jinja_env.filters['utc'] = lambda ms: (
-        datetime.fromtimestamp(ms / 1000, timezone.utc).strftime('%d %b %Y · %H:%M UTC')
+    display_zone = ZoneInfo('America/New_York')
+    app.jinja_env.filters['local_time'] = lambda ms: (
+        datetime.fromtimestamp(ms / 1000, display_zone).strftime('%d %b %Y · %H:%M %Z')
         if ms is not None else '—')
 
     if configure is not None:
