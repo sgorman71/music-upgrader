@@ -3,7 +3,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import secrets
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
@@ -159,6 +159,20 @@ def follow_up(rows, cfg, detail=False):
         row['next_step'] = message
 
 
+def tidal_request_url(album, territory):
+    fields = {
+        'prefill_What sort of content is missing?': 'Album',
+        'prefill_Who is the artist?': album.get('artist'),
+        'prefill_What is the album or track name?': album.get('title'),
+        'prefill_Where do you live (country)?': 'United States' if territory == 'US' else territory,
+    }
+    year = str(album.get('release_date') or '').split('-')[0]
+    if len(year) == 4 and year.isdecimal() and year != '0000':
+        fields['prefill_...or the release year?'] = year
+    return 'https://airtable.com/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe?' + urlencode(
+        {key: value for key, value in fields.items() if value})
+
+
 def quality(album):
     labels = set()
     for item in album.get('files') or []:
@@ -208,7 +222,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
     app = Flask(__name__, static_folder=None, template_folder="offline-ui")
     app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost']
     token = secrets.token_hex(32)
-    app.jinja_env.globals.update(labels=LABELS, status_help=STATUS_HELP, reasons=REASONS, csrf=token, quality=quality,
+    app.jinja_env.globals.update(tidal_request_url=tidal_request_url, labels=LABELS, status_help=STATUS_HELP, reasons=REASONS, csrf=token, quality=quality,
                                   search=bool(search), edition=bool(edition), version=VERSION)
     display_zone = ZoneInfo('America/New_York')
     app.jinja_env.filters['local_time'] = lambda ms: (

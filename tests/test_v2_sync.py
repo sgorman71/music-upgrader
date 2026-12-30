@@ -187,7 +187,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.latest()['manual'], 'confirmed')
         self.assertEqual(self.calls.count('/proxy/tidal/v2/search'), 1)
         sid = self.latest()['decision']['snapshot_id']
-        self.assertIn('Open Tidal request form', post('absent'))
+        self.assertIn('Request on Tidal', post('absent'))
         sid = self.latest()['decision']['snapshot_id']
         self.assertIn('Comparison Pending', post('automatic'))
         self.assertNotIn('manual', self.latest())

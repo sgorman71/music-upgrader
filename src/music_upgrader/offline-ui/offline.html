@@ -108,8 +108,9 @@
 <a href="{{ '/' if key=='upgrades' else '/'+key }}" {% if view==key or (view=='matching' and key=='review') %}aria-current="page"{% endif %}>{{ key|title }}</a>
 {% endfor %}
 </nav></div></header>
-{% macro shortcuts() %}<div class="album-links" role="group" aria-label="Album shortcuts">
-{% for label,href in [('View in Lidarr',lidarr_link),('Search in Tidarr',search_link[0] if search_link else none)] %}
+{% macro shortcuts(album, territory) %}<div class="album-links" role="group" aria-label="Album shortcuts">
+{% for label,href in [('View in Lidarr',lidarr_link),('Search in Tidarr',search_link[0] if search_link else none),
+                      ('Request on Tidal',tidal_request_url(album, territory))] %}
 {% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ label }} ↗</a>
 {% else %}<span aria-disabled="true" title="{{ 'Removed from Lidarr inventory' if loop.first and d is defined and d.status=='unavailable' else 'Link unavailable for this record' }}">{{ label }} ↗</span>{% endif %}
 {% endfor %}
@@ -135,7 +136,7 @@
 {% set lib=item.library %}
 <article>
 <div class="line"><strong>{{ remaining }} remaining this pass</strong><small>Checked {{ item.observed_at|local_time }}</small></div>
-<div class="album-heading"><div><h2>{{ lib.title }}</h2><p>{{ lib.artist }} · {{ item.territory }} · {{ quality(lib) }}</p></div>{{ shortcuts() }}</div>
+<div class="album-heading"><div><h2>{{ lib.title }}</h2><p>{{ lib.artist }} · {{ item.territory }} · {{ quality(lib) }}</p></div>{{ shortcuts(lib, item.territory) }}</div>
 <details open><summary>Library tracks · {{ lib.tracks|length }}</summary>
 <ol>{% for t in lib.tracks %}<li>{{ t.title }}{% if t.version %} ({{ t.version }}){% endif %}</li>{% endfor %}</ol></details>
 <form method="post" action="{{ url_for('matching', agent=1 if agent else none) }}" class="queue-form">
@@ -157,7 +158,7 @@
 <a href="/library">← Library</a>
 <div class="album-heading">
 <div><h1>{{ lib.title }}</h1><p>{{ lib.artist }} · {{ data.territory }} · {% if d.status=='unavailable' %}Last known quality · {% endif %}{{ quality(lib) }}</p></div>
-{{ shortcuts() }}</div>
+{{ shortcuts(lib, data.territory) }}</div>
 {% if verifications and verifications[0].sid==d.snapshot_id %}
 {% set verified=verifications[0] %}
 <article role="status"><h2>Upgrade verified ✓</h2>
@@ -276,7 +277,6 @@
 {% elif d.status not in ('ceiling','unavailable') %}{{ action('watch','Watch album') }}{% endif %}
 {% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|local_time }}</p>
 {% elif d.status=='not_found' and (not preview or preview.state=='failed') %}
-<a href="https://airtable.com/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe" target="_blank" rel="noopener noreferrer">Open Tidal request form ↗</a>
 {{ action('confirm','Record request and watch') }}{% endif %}
 <small>Watching never submits a request. <a href="/settings">Discovery settings</a></small>
 {% if history %}<details><summary>History</summary>{% for item in history %}

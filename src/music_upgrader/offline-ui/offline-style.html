@@ -60,7 +60,8 @@ button.secondary {background:transparent;color:var(--accent)}
 .album-links>* {--tint:#159c91;display:flex;align-items:center;justify-content:center;padding:.65rem .9rem;
  border:1px solid color-mix(in srgb,var(--tint) 55%,var(--line));border-radius:.65rem;
  background:color-mix(in srgb,var(--tint) 16%,var(--panel));color:var(--ink);font-size:.94rem;font-weight:600}
-.album-links>:last-child {--tint:#508ce5}
+.album-links>:nth-child(2) {--tint:#508ce5}
+.album-links>:last-child {--tint:#a684e0;grid-column:1/-1}
 .album-links a:hover {background:color-mix(in srgb,var(--tint) 30%,var(--panel))}
 .album-links span {opacity:.62;cursor:not-allowed}
 @media(max-width:640px){.album-links {width:100%}.album-links>* {padding:.65rem .25rem;font-size:.86rem}}

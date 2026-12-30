@@ -102,6 +102,30 @@ class PortalTests(unittest.TestCase):
         self.assertIn('Edition rejected', response.text)
         self.assertNotIn(sid, self.client.get('/review?status=manual').text)
 
+    def test_tidal_request_shortcuts_preserve_queue(self):
+        from html import unescape
+        from urllib.parse import parse_qs, urlsplit
+
+        sid = self.searched(4, 'Volume One & Two + É')
+        self.searched(5, 'Next')
+        for path in ['/review/missing', '/album/' + sid, '/review/missing']:
+            page = self.client.get(path).text
+            self.assertEqual(page.count('Request on Tidal'), 1)
+            link = re.search(r'<a href="(https://airtable.com/[^"]+)" target="_blank" rel="noopener noreferrer"', page)
+            url = urlsplit(unescape(link[1]))
+            self.assertEqual(url.path, '/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe')
+            self.assertEqual(parse_qs(url.query), {
+                'prefill_What sort of content is missing?': ['Album'],
+                'prefill_Who is the artist?': ['Band'],
+                'prefill_What is the album or track name?': ['Volume One & Two + É'],
+                'prefill_Where do you live (country)?': ['United States']})
+            if path == '/review/missing':
+                self.assertIn('2 remaining', page)
+        dated = self.save(id=6, release_date='1991-03-01', artist='A & B')
+        page = self.client.get('/album/' + dated).text
+        self.assertIn('prefill_...or+the+release+year%3F=1991', page)
+        self.assertIn('prefill_Who+is+the+artist%3F=A+%26+B', page)
+
     def test_matching_pass_excludes_history_and_advances_once(self):
         self.save(id=9, title='Imported')
         self.searched(2, 'Partial', complete=False)

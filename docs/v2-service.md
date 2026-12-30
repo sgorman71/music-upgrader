@@ -31,7 +31,7 @@ Album details compare your quality and track count with the Tidarr edition. Hi-R
 - **Wrong Match** rejects the recording. Open the album in Library to undo the rejection.
 Changed evidence can invalidate previous choices.
 
-Watchlist tracks explicit watches and external requests. **Missing from Tidarr** lists complete negative searches. The external form opens separately. Confirm submission only after sending it yourself. A lossy match without a quality improvement stays quiet and scheduled. Stop watching ends special monitoring and preserves request history. Ordinary discovery continues.
+Watchlist tracks explicit watches and external requests. **Missing from Tidarr** lists complete negative searches. **Request on Tidal** on Find Missing Albums and album pages opens Airtable in a new tab with artist, album, content type, territory and release year when available. Opening it preserves your queue position and does not submit or record a request. Confirm submission only after sending it yourself. A lossy match without a quality improvement stays quiet and scheduled. Stop watching ends special monitoring and preserves request history. Ordinary discovery continues.
 
 The homepage separates pending, incomplete and unknown evidence from checked albums and the quality ceiling. Settings shows provider usage and delays. The default limits are cumulative across restarts. Pause and resume never replenish them. Only enable the optional `--rolling-24h` flag with separately approved recurring allowances. Only Tidarr has a request budget. Lidarr counts are informational. Existing charges carry over conservatively. Cached evidence can keep the interface useful while work is paused. Use the portal controls instead of an external writer against live SQLite.
 
