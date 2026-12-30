@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
 from .offline_choices import choices, choose, initialize_choices, latest_id
+from .policy import LOSSLESS, LOSSY
 from .offline_store import EvidenceStore, VERSION
 from .offline_watch import Watchlist, LATEST_SQL
 
@@ -22,15 +23,18 @@ STATUS_HELP = {
     'incomplete': 'The search or edition details are incomplete. Discovery needs more information.',
     'not_found': 'The completed search found no matching edition. Open the album to watch for one.',
     'ceiling': 'You already have 24-bit FLAC. Upgrader skips further searches for this album.',
-    'unknown': 'Lidarr has not supplied enough file quality information to compare this album.',
+    'unknown': 'File quality information is incomplete.',
+    'coverage': 'The saved tracks and files cannot be paired one to one.',
+    'pending': 'Library quality is confirmed. The catalog comparison is pending.',
     'unavailable': 'The library copy is unavailable for comparison.',
     'error': 'The service could not finish checking this album.',
 }
 LABELS = dict(saved='No action needed', recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
               review='Needs review', incomplete='Incomplete evidence',
               not_found='Not found', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
+              coverage='Incomplete track coverage', pending='Awaiting catalog check',
               unavailable='Library unavailable', error='Service error')
-REASONS = dict(hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
+REASONS = dict(pending=STATUS_HELP['pending'], hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
                quality_unknown='Catalog or file quality is uncertain.',
                search_incomplete='The full search result list was not saved.',
                candidate_incomplete='Some editions lack complete evidence.',
@@ -42,6 +46,48 @@ REASONS = dict(hires_unverified='This saved lossless label lacks Hi-Res tags. Re
                identity_uncertain='Album identity is uncertain.',
                quality_none='The catalog shows no quality improvement.',
                quality_potential='Estimated from catalog labels. File quality is unverified.')
+
+
+def library_status(row, album):
+    """Explain the saved gate without changing the matching evidence."""
+    if row['status'] == 'incomplete' and row['search_complete'] is None and not row['candidate_count']:
+        row.update(status='pending', reason='pending')
+        return
+    if row['status'] != 'unknown':
+        return
+    tracks, files = album.get('tracks') or [], album.get('files') or []
+    ids = {f.get('id') for f in files}
+    paired = {t.get('file_id') for t in tracks if t.get('has_file') is not False}
+    if album.get('sync_error'):
+        issue = 'The Lidarr sync did not finish. The saved album details may be incomplete.'
+    elif not tracks:
+        issue = 'No track list was saved. File quality alone cannot confirm coverage of every track.'
+    elif not files:
+        issue = 'No file records were returned for this album.'
+    elif len(tracks) != len(files) or album.get('file_count', len(files)) != len(files) or (
+            album.get('track_count', len(tracks)) != len(tracks)):
+        issue = (f"Lidarr reports {album.get('track_count', len(tracks))} tracks and "
+                 f"{album.get('file_count', len(files))} files. The saved list contains "
+                 f"{len(tracks)} tracks and {len(files)} files.")
+    elif len(ids) != len(files) or not all(ids) or ids != paired:
+        issue = 'Some tracks have missing or duplicate file links in Lidarr.'
+    elif album.get('complete') is False:
+        issue = 'Track or disc numbering is incomplete in Lidarr.'
+    else:
+        missing = set()
+        for item in files:
+            codec = (item.get('codec') or '').lower()
+            if codec in LOSSY or (codec == 'flac' and item.get('bits') == 24):
+                continue
+            if codec not in LOSSLESS:
+                missing.add('recognized codec')
+                continue
+            for field, label in [('bits', 'bit depth'), ('sample_rate_hz', 'sample rate')]:
+                if type(item.get(field)) is not int or item[field] <= 0:
+                    missing.add(label)
+        row['explanation'] = 'Check Lidarr file details for missing or invalid ' + ', '.join(sorted(missing)) + '.'
+        return
+    row.update(status='coverage', explanation=issue)
 
 
 def quality(album):
@@ -200,6 +246,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 if not status and not offset <= total < offset + PAGE_SIZE:
                     total += 1
                     continue
+                if row['status'] in ('unknown', 'incomplete'):
+                    library_status(row, json.loads(metadata))
                 if row['status'] in ('recommend', 'review', 'no_upgrade'):
                     state = choices(g.store, g.store.inspect(sid))
                     row['kept'] = state['kept']
@@ -246,6 +294,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         best = state['upgrade'] or review or best_result(data)
         cfg = app.config.get('SYNC_CONFIG')
         from .v2_sync import progress
+        library_status(data['decision'], data['library'])
         return render_template('offline.html', view='album', data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),
                                link=handoff(data['library'], best and best['tidal_id']),

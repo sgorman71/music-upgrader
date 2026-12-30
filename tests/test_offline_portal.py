@@ -143,6 +143,20 @@ class PortalTests(unittest.TestCase):
         for path in ['/plans', '/download', '/import', '/verify', '/api']:
             self.assertEqual(self.client.get(path).status_code, 404)
 
+    def test_coverage_is_separate_from_file_quality(self):
+        sid = self.save(tracks=[], title='Floyd')
+        detail = self.client.get('/album/' + sid).text
+        self.assertIn('16-bit FLAC', detail)
+        self.assertIn('No track list was saved', detail)
+        self.assertNotIn('Floyd', self.client.get('/library?status=unknown').text)
+        self.assertIn('Floyd', self.client.get('/library?status=coverage').text)
+        sid = self.save(id=2, title='Missing rate', files=[dict(id=5, codec='FLAC', bits=16)])
+        self.assertIn('sample rate', self.client.get('/album/' + sid).text)
+        self.assertIn('Missing rate', self.client.get('/library?status=unknown').text)
+        sid = self.save(id=3, complete=None, title='Ready')
+        self.assertIn('Awaiting catalog check', self.client.get('/album/' + sid).text)
+        self.assertIn('Ready', self.client.get('/library?status=pending').text)
+
     def test_new_york_display_across_clock_changes(self):
         display = self.app.jinja_env.filters['local_time']
         self.assertEqual(display(None), '—')

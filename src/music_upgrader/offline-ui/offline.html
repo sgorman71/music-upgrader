@@ -118,7 +118,7 @@
 {{ compare(lib,best) }}
 {% else %}
 <h2>{{ 'No action needed' if d.status in ('review','recommend') else outcome(d.status,d.reason) }}</h2>
-{% if d.status not in ('review','recommend') %}<p>{{ reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>{% endif %}
+{% if d.status not in ('review','recommend') %}<p>{{ d.explanation or reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>{% endif %}
 {% if best and d.status not in ('not_found','review','recommend') %}
 {{ match(best,none,d.status) }}{{ compare(lib,best) }}
 {% endif %}
@@ -198,7 +198,7 @@
 {% if view=='library' %}<span class="hint" tabindex="0" aria-describedby="hint-{{ loop.index }}">{% endif %}
 {% if row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>
 {% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}
-{% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }}</span></span>{% endif %}
+{% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ row.explanation or status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }}</span></span>{% endif %}
 {% endif %}</div>
 {% if row.best %}{{ match(row.best,row.link,row.status) }}
 {% if row.revision %}{{ compare(lib,row.best,view=='review') }}{{ controls(row.snapshot_id,row.revision,row.best,row.status) }}{% endif %}

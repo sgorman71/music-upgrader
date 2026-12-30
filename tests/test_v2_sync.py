@@ -133,6 +133,35 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(set(self.calls)), 7)
         self.assertEqual(self.latest()['decision']['selected_id'], 9)
 
+    def seed_missing_tracks(self, bits):
+        self.provider = fixtures(bits)
+        self.store.ingest(dict(id=1, artist='Band', title='Record', tracks=[], track_count=1,
+                               files=[dict(id=4, codec='FLAC', bits=bits)]), [], territory='US', observed_at=1)
+        self.store._db.execute('UPDATE sync_state SET tidarr_used=?', (self.config.tidarr_limit,))
+        self.assertEqual(self.start(), 'running')
+        self.assertEqual(len(self.calls), 4)
+        self.assertTrue(all(p.startswith('/api/v1/') for p in self.calls))
+
+    def test_repair_ceiling_at_catalog_limit(self):
+        self.seed_missing_tracks(24)
+        self.assertEqual(self.latest()['decision']['status'], 'ceiling')
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'budget')
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(progress(self.store, self.config, now=self.now)['ceiling'], 1)
+
+    def test_repair_waits_for_catalog_and_reuses_reads(self):
+        self.seed_missing_tracks(16)
+        self.assertEqual(self.latest()['decision']['status'], 'incomplete')
+        self.assertIsNone(self.latest()['decision']['search_complete'])
+        self.restart()
+        self.assertEqual(self.scheduler.tick(), 'budget')
+        self.assertEqual(len(self.calls), 4)
+        self.store._db.execute('UPDATE sync_state SET tidarr_used=0')
+        self.assertEqual(self.scheduler.tick(), 'running')
+        self.assertEqual(self.latest()['decision']['status'], 'recommend')
+        self.assertEqual(len(self.calls), 7)
+
     def test_unknown_baseline_and_ceiling_skip_catalog(self):
         self.provider['/api/v1/track'][0]['hasFile'] = False
         self.start()

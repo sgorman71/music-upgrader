@@ -348,6 +348,7 @@ class Scheduler:
         if config.enabled:
             with store.atomic():
                 _budget_mode(self.db, config, self.now())
+        self.repairs = None
         self.job = None
         self.step = None
         self.policy = _policy(self.db)
@@ -479,7 +480,7 @@ class Scheduler:
             ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)''',
                         (self.now() + delay,))
 
-    def _cached(self, provider, key, fetch, project):
+    def _cached(self, provider, key, fetch, project, *, fresh=False):
         self._gate()
         origin = getattr(self.config, provider + '_url')
         digest = hashlib.sha256(json.dumps([provider, origin, self.country, key]).encode()).hexdigest()
@@ -488,10 +489,10 @@ class Scheduler:
         self.chain.update(digest.encode())
         self.step = self.chain.hexdigest()
         args = (self.country, self.job, self.step)
-        row = self.db.execute('SELECT payload FROM sync_steps WHERE territory=? AND album_id=? AND step=?',
+        row = None if fresh else self.db.execute('SELECT payload FROM sync_steps WHERE territory=? AND album_id=? AND step=?',
                               args).fetchone()
         if not row:
-            row = self.db.execute('SELECT payload FROM sync_cache WHERE id=? AND expires>?',
+            row = None if fresh else self.db.execute('SELECT payload FROM sync_cache WHERE id=? AND expires>?',
                                   (digest, self.now())).fetchone()
             if row:
                 body = row[0]
@@ -510,10 +511,10 @@ class Scheduler:
     def _catalog(self, key, fetch, project):
         return self._cached('tidarr', key, fetch, project)
 
-    def _library(self, aid, fingerprint):
+    def _library(self, aid, fingerprint, *, fresh=False):
         def read(kind, fetch, parse):
             return self._cached('lidarr', (kind, aid, fingerprint), lambda: fetch(aid),
-                                lambda raw: parse(raw, aid))
+                                lambda raw: parse(raw, aid), fresh=fresh)
         lib = read('album', self.lidarr.album, _detail)
         if not lib.get('artist'):
             artists = self._cached('lidarr', 'artists', self.lidarr.artists, lambda raw: {
@@ -659,6 +660,19 @@ class Scheduler:
                         (self.step, count, retry, reason, self.country, aid))
         self.db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?', (retry, aid, self.country))
 
+    def _next_repair(self):
+        # Imported decisions lack a confirmed sync snapshot. Check them once
+        # per fingerprint, even if normal catalog work is months away.
+        if self.repairs is None:
+            now = self.now()
+            self.repairs = [
+                (r['album_id'], r['fingerprint'], _timing(r, self.watch.enabled, self.watch.discovery_due)[0])
+                for r in _work(self.db, self.country)
+                if not r['held'] and r['snapshot'] != r['id']
+                and max(r['retry'] or 0, r['until_ms'] or 0, r['next_retry_at'] or 0) <= now
+                and json.loads(r['outcome'] or '{}').get('status') == 'unknown']
+        return self.repairs.pop() if self.repairs else None
+
     def tick(self):
         aid = None
         try:
@@ -667,12 +681,18 @@ class Scheduler:
             first = self.db.execute('SELECT inventory FROM sync_cycle WHERE territory=?', (self.country,)).fetchone()[0]
             if first is None or due <= self.now():
                 self._inventory()
+                self.repairs = None
             else:
+                repair = self._next_repair()
                 block = self._catalog_block()
                 spacing = self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0] > self.now()
-                pending = self._next(prepare=True) if block or spacing else None
-                preparing = pending is not None
-                if not preparing:
+                if repair:
+                    pending = repair[:2]
+                    preparing = bool(block or spacing or repair[2] > self.now())
+                else:
+                    pending = self._next(prepare=True) if block or spacing else None
+                    preparing = pending is not None
+                if pending is None:
                     if block:
                         raise _Stop(block)
                     pending = self._next()
@@ -682,7 +702,7 @@ class Scheduler:
                 aid, fingerprint = pending
                 self.job, self.step = aid, None
                 self.chain = hashlib.sha256(json.dumps([self.country, aid, fingerprint, VERSION]).encode())
-                library = self._library(aid, fingerprint)
+                library = self._library(aid, fingerprint, fresh=bool(repair))
                 candidates, meta = [], {}
                 gate = eligibility(library)
                 if gate == 'eligible':
@@ -690,6 +710,20 @@ class Scheduler:
                     # This marker shares their completion and fingerprint invalidation.
                     self.db.execute("INSERT OR IGNORE INTO sync_steps VALUES (?,?,'library_ready','1')",
                                     (self.country, aid))
+                    if repair and preparing:
+                        # Publish the refreshed baseline without claiming a catalog search.
+                        # Keep the projected reads for the normal rate-limited pass.
+                        now = self.now()
+                        with self.store.atomic():
+                            result = self.store.ingest(library, [], territory=self.country, observed_at=now)
+                            self.db.execute('UPDATE sync_jobs SET snapshot=?,lossy=? WHERE territory=? AND album_id=?',
+                                            (result['snapshot_id'], any((f.get('codec') or '').lower() in LOSSY
+                                             for f in library['files']), self.country, aid))
+                            self.db.execute('UPDATE sync_queue SET due=? WHERE territory=? AND album_id=?',
+                                            (now, self.country, aid))
+                            self.watch.refresh()
+                        self._state('preparing_library')
+                        return 'running'
                     if preparing:
                         self._state('preparing_library')
                         return 'running'
