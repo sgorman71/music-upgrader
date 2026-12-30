@@ -172,6 +172,10 @@ class RuntimeTests(unittest.TestCase):
                           '--tidarr-url', 'http://catalog.invalid', '--lidarr-api-key-file', 'key',
                           '--tidarr-limit', '500', '--rolling-24h'])
         self.assertEqual((args.lidarr_limit, args.tidarr_limit), (0, 500))
+        self.assertEqual(arguments(['--rolling-24h', '--tidarr-limit', '1500',
+                                    '--manual-reserve', '100']).manual_reserve, 100)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            arguments(['--rolling-24h', '--tidarr-limit', '100', '--manual-reserve', '100'])
         self.assertFalse(arguments([]).rolling_24h)
         self.assertTrue(arguments(['--rolling-24h']).rolling_24h)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):

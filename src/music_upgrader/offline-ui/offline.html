@@ -256,6 +256,8 @@
 <p>Between batches · {{ sync.wait_min_minutes }}–{{ sync.wait_max_minutes }} minutes · Recheck after {{ sync.recheck_days }} days</p>{% endif %}
 <p>Lidarr · {{ sync.prepared }} albums prepared for Tidarr</p>
 <p>Requests used{{ " in 24 hours" if sync.rolling_24h }} · Lidarr {{ sync.lidarr_used }} (unlimited) · Tidarr {{ sync.tidarr_used }} of {{ sync.tidarr_limit }}</p>
+{% if sync.manual_reserve %}<p>Background discovery · {{ sync.background_used }} of {{ sync.tidarr_limit - sync.manual_reserve }} reads<br>
+Manual comparisons · {{ sync.tidarr_used - sync.background_used }} reads · {{ sync.manual_reserve }} reserved within the total</p>{% endif %}
 <form method="post" action="/settings/discovery"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="{{ 'resume' if sync.paused else 'pause' }}">{{ 'Resume' if sync.paused else 'Pause' }} discovery</button></form>
 {% else %}<p>Saved evidence only · Live checks off</p>{% endif %}

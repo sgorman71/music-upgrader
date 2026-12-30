@@ -639,6 +639,53 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(status(self.store)['tidarr_used'], 60)
         self.assertEqual(self.calls, [])
 
+    def test_manual_reserve_preserves_total_and_both_rolling_deadlines(self):
+        self.config = replace(self.config, rolling_24h=True, tidarr_limit=1500, manual_reserve=100)
+        self.restart()
+        db = self.store._db
+        db.execute("INSERT INTO sync_charges VALUES ('tidarr',?,1400)", (self.now,))
+        first = self.now
+        self.start()
+        self.assertEqual(self.scheduler._catalog_block(), 'budget_tidarr')
+        self.assertFalse(any('/proxy/' in path for path in self.calls))
+        db.execute("INSERT INTO manual_previews VALUES (1,'US',9,'test','queued',NULL)")
+        self.now += 2000
+        db.execute('UPDATE sync_batch SET until_ms=?', (self.now + HOUR,))
+        self.scheduler.policy['requests_per_batch'] = 60
+        self.assertEqual(self.scheduler._catalog_block(manual=True), 'batch_wait')
+        self.scheduler.policy['requests_per_batch'] = None
+        db.execute('UPDATE sync_batch SET until_ms=0')
+        self.scheduler.watch.defer(self.now + 1000)
+        self.assertEqual(self.scheduler._catalog_block(manual=True), 'cooldown')
+        self.now += 1000
+        self.scheduler.tick()
+        self.assertEqual(db.execute('SELECT state FROM manual_previews').fetchone(), ('ready',))
+        info = status(self.store, self.config, now=self.now)
+        self.assertEqual((info['tidarr_used'], info['background_used']), (1402, 1400))
+        self.assertEqual(info['budget_due'], first + DAY)
+        db.executemany("INSERT INTO sync_charges VALUES (?,?,98)",
+                       [(key, self.now + 1) for key in ('tidarr', 'manual')])
+        self.now += 1
+        self.restart()
+        self.assertEqual(self.scheduler._catalog_block(manual=True), 'budget_tidarr')
+        self.assertEqual(self.scheduler._catalog_block(), 'budget_tidarr')
+        self.now = first + DAY
+        self.assertIsNone(self.scheduler._catalog_block())
+        self.assertEqual(status(self.store, self.config, now=self.now)['tidarr_used'], 100)
+
+    def test_manual_partial_preview_stops_at_total(self):
+        self.config = replace(self.config, rolling_24h=True, tidarr_limit=1500, manual_reserve=100)
+        self.restart()
+        db = self.store._db
+        set_paused(self.store, False)
+        self.scheduler.tick()
+        db.execute("INSERT INTO sync_charges VALUES ('tidarr',?,1499)", (self.now,))
+        db.execute("INSERT INTO manual_previews VALUES (1,'US',9,'partial','queued',NULL)")
+        self.assertEqual(self.scheduler.tick(), 'budget')
+        self.assertEqual(db.execute('SELECT state FROM manual_previews').fetchone(), ('queued',))
+        self.assertEqual(status(self.store, self.config, now=self.now)['tidarr_used'], 1500)
+        self.assertNotIn('/proxy/tidal/v1/albums/9/tracks', self.calls)
+
     def test_rolling_budget_resumes_one_edition_across_windows(self):
         self.config = replace(self.config, tidarr_limit=2, rolling_24h=True)
         self.restart()

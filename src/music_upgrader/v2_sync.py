@@ -35,12 +35,16 @@ class SyncConfig:
     tidarr_limit: int = 0
     enabled: bool = False
     rolling_24h: bool = False
+    manual_reserve: int = 0
 
     def __post_init__(self):
         if type(self.rolling_24h) is not bool:
             raise ValueError('Expected a boolean rolling budget switch')
         if any(type(limit) is not int or limit < 0 for limit in (self.lidarr_limit, self.tidarr_limit)):
             raise ValueError('Invalid cumulative provider budget')
+        if (type(self.manual_reserve) is not int or self.manual_reserve < 0 or
+                self.manual_reserve and (not self.rolling_24h or self.manual_reserve >= self.tidarr_limit)):
+            raise ValueError('Manual reserve requires a larger rolling Tidarr budget')
 
 
 def initialize_sync(store):
@@ -149,9 +153,18 @@ def _budget_mode(db, config, now):
     db.execute('INSERT OR REPLACE INTO sync_budget VALUES (1,?)', (config.rolling_24h,))
 
 
-def _window(db, provider, limit, now):
-    charges = list(db.execute('SELECT at,attempts FROM sync_charges WHERE provider=? AND at>? ORDER BY at',
-                              (provider, now - DAY)))
+def _tidarr_budget(db, config, now):
+    # Keep all attempts in the original ledger. Manual entries are a subset.
+    rows = db.execute("""SELECT t.at,t.attempts,coalesce(m.attempts,0)
+        FROM sync_charges t LEFT JOIN sync_charges m ON m.provider='manual' AND m.at=t.at
+        WHERE t.provider='tidarr' AND t.at>? ORDER BY t.at""", (now - DAY,)).fetchall()
+    total, total_due = _window([(at, n) for at, n, _ in rows], config.tidarr_limit)
+    background, background_due = _window([(at, n-m) for at, n, m in rows],
+                                         config.tidarr_limit - config.manual_reserve)
+    return total, background, total_due, max(total_due or 0, background_due or 0) or None
+
+
+def _window(charges, limit):
     used = remaining = sum(n for _, n in charges)
     for at, n in charges:
         if remaining < limit:
@@ -257,14 +270,16 @@ def progress(store, config=None, *, now=None):
         resume = max(info['until_ms'], info['batch_until'], read, now)
         next_run = max(resume, min(due, next_run) if next_run is not None else due)
         state, blocker = raw.replace('_', ' ').capitalize(), None
-        exhausted = info['tidarr_used'] >= config.tidarr_limit
+        exhausted = info['tidarr_used'] >= config.tidarr_limit or bool(info['budget_due'])
         if raw == 'authentication':
             state, blocker, next_run = 'Authentication failed', 'Check provider access before resuming.', None
         elif info['paused']:
             state, blocker, next_run = 'Paused', 'Resume discovery in Settings.', None
         elif exhausted:
             state = 'Budget exhausted'
-            blocker = 'Tidarr limit reached. Lidarr can still prepare albums. '
+            blocker = ('Background limit reached. Manual comparisons still have capacity. '
+                       if info['tidarr_used'] < config.tidarr_limit else
+                       'Tidarr limit reached. Lidarr can still prepare albums. ')
             if config.rolling_24h:
                 blocker += 'Catalog checks resume as attempts leave the 24-hour window.'
                 next_run = max(resume, info['budget_due'] or now)
@@ -301,15 +316,16 @@ def status(store, config=None, *, now=None):
     albums, requests, until = store._db.execute('SELECT albums,requests,until_ms FROM sync_batch').fetchone()
     rolling = bool(config and config.rolling_24h)
     lidarr, tidarr, budget_due = row[1], row[2], None
+    background = tidarr
     if rolling and store._db.execute('SELECT rolling FROM sync_budget').fetchone() == (1,):
         now = time.time_ns() // 1000000 if now is None else now
         lidarr = store._db.execute('SELECT coalesce(sum(attempts),0) FROM sync_charges WHERE provider=? AND at>?',
                                   ('lidarr', now - DAY)).fetchone()[0]
-        tidarr, second = _window(store._db, 'tidarr', config.tidarr_limit, now)
-        budget_due = second
+        tidarr, background, _, budget_due = _tidarr_budget(store._db, config, now)
     prepared = store._db.execute("SELECT count(*) FROM sync_steps WHERE step='library_ready' AND territory=?",
                                  (config.territory.upper() if config else 'US',)).fetchone()[0]
-    return dict(_policy(store._db), prepared=prepared, rolling_24h=rolling, budget_due=budget_due, batch_albums=albums, batch_requests=requests, batch_until=until,
+    return dict(_policy(store._db), manual_reserve=config.manual_reserve if config else 0,
+                background_used=background, prepared=prepared, rolling_24h=rolling, budget_due=budget_due, batch_albums=albums, batch_requests=requests, batch_until=until,
                 paused=bool(row[0]), lidarr_used=lidarr, tidarr_used=tidarr, last_sync=row[3],
                 state='paused' if row[0] else row[4].replace('budget_', 'budget '), until_ms=delay)
 
@@ -398,7 +414,14 @@ class Scheduler:
                 or self.db.execute('SELECT paused FROM sync_state').fetchone()[0]):
             raise _Stop('paused')
 
-    def _catalog_block(self):
+    def _at_limit(self, now, manual):
+        if not self.config.rolling_24h:
+            return self.db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0] >= self.config.tidarr_limit
+        total, background, _, _ = _tidarr_budget(self.db, self.config, now)
+        return total >= self.config.tidarr_limit or (
+            not manual and background >= self.config.tidarr_limit - self.config.manual_reserve)
+
+    def _catalog_block(self, *, manual=False):
         now = self.now()
         if self.db.execute('SELECT 1 FROM catalog_cooldown WHERE until_ms>?', (self.now(),)).fetchone():
             return 'cooldown'
@@ -406,12 +429,7 @@ class Scheduler:
             self._check_batch()
         except _Stop as exc:
             return str(exc)
-        limit = self.config.tidarr_limit
-        if self.config.rolling_24h:
-            used, _ = _window(self.db, 'tidarr', limit, now)
-        else:
-            used = self.db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0]
-        return 'budget_tidarr' if used >= limit else None
+        return 'budget_tidarr' if self._at_limit(now, manual) else None
 
     def _check_batch(self):
         if not self.policy['requests_per_batch']:
@@ -437,11 +455,11 @@ class Scheduler:
                                    self.policy['wait_max_minutes'] * 60000)
             self.db.execute('UPDATE sync_batch SET until_ms=?', (self.now() + delay,))
 
-    def _request(self, provider, fetch):
+    def _request(self, provider, fetch, *, manual=False):
         self._gate()
         catalog = provider == 'tidarr'
         if catalog:
-            block = self._catalog_block()
+            block = self._catalog_block(manual=manual)
             if block:
                 raise _Stop(block)
             deadline = self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0]
@@ -460,11 +478,12 @@ class Scheduler:
         with self.store.atomic():
             now = self.now()
             if self.config.rolling_24h:
-                if catalog and _window(self.db, provider, self.config.tidarr_limit, now)[0] >= self.config.tidarr_limit:
+                if catalog and self._at_limit(now, manual):
                     raise _Stop('budget_' + provider)
                 self.db.execute('DELETE FROM sync_charges WHERE at<=?', (now - DAY,))
-                self.db.execute('''INSERT INTO sync_charges VALUES (?,?,1)
-                                   ON CONFLICT(provider,at) DO UPDATE SET attempts=attempts+1''', (provider, now))
+                self.db.executemany('''INSERT INTO sync_charges VALUES (?,?,1)
+                                   ON CONFLICT(provider,at) DO UPDATE SET attempts=attempts+1''',
+                                    [(provider, now), ('manual', now)] if manual and catalog else [(provider, now)])
             elif catalog and self.db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0] >= self.config.tidarr_limit:
                 raise _Stop('budget_tidarr')
             charged = self.db.execute(f"""UPDATE sync_state SET {field}={field}+1,
@@ -507,7 +526,7 @@ class Scheduler:
             ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)''',
                         (self.now() + delay,))
 
-    def _cached(self, provider, key, fetch, project, *, fresh=False):
+    def _cached(self, provider, key, fetch, project, *, fresh=False, manual=False):
         self._gate()
         origin = getattr(self.config, provider + '_url')
         digest = hashlib.sha256(json.dumps([provider, origin, self.country, key]).encode()).hexdigest()
@@ -524,7 +543,7 @@ class Scheduler:
             if row:
                 body = row[0]
             else:
-                value = project(self._request(provider, fetch))
+                value = project(self._request(provider, fetch, manual=manual))
                 ttl = 15 * 60000 if provider == 'lidarr' else HOUR
                 body = json.dumps(value, allow_nan=False)
                 self.db.execute('INSERT OR REPLACE INTO sync_cache VALUES (?,?,?)',
@@ -705,7 +724,9 @@ class Scheduler:
         self.job = -aid
         self.chain = hashlib.sha256(token.encode())
         try:
-            album = _edition(self.tidarr, self._catalog, {'id': tid})
+            def read(key, fetch, project):
+                return self._cached('tidarr', key, fetch, project, manual=True)
+            album = _edition(self.tidarr, read, {'id': tid})
             state, body = 'ready', json.dumps(album)
         except (_Failure, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             state, body = 'failed', None
@@ -731,7 +752,7 @@ class Scheduler:
                 repair = self._next_repair()
                 block = self._catalog_block()
                 spacing = self.db.execute('SELECT next_catalog FROM sync_batch').fetchone()[0] > self.now()
-                if not block and not spacing:
+                if not spacing and (not block or (block == 'budget_tidarr' and not self._catalog_block(manual=True))):
                     preview = self.db.execute("""SELECT album_id,tidal_id,token FROM manual_previews
                         WHERE territory=? AND state='queued' ORDER BY rowid LIMIT 1""", (self.country,)).fetchone()
                     if preview:

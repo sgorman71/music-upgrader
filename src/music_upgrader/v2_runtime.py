@@ -165,6 +165,7 @@ def arguments(argv=None):
     parser.add_argument('--session-secret-file', type=Path, default=Path('/run/secrets/session-secret'))
     parser.add_argument('--tidarr-search')
     parser.add_argument('--tidarr-edition')
+    parser.add_argument('--manual-reserve', type=int, default=0)
     parser.add_argument('--rolling-24h', action='store_true')
     parser.add_argument('--enable-sync', action='store_true')
     parser.add_argument('--territory', default='US')
@@ -173,6 +174,9 @@ def arguments(argv=None):
         parser.add_argument(f'--{service}-api-key-file', type=Path)
         parser.add_argument(f'--{service}-limit', type=int, default=0)
     args = parser.parse_args(argv)
+    if args.manual_reserve < 0 or (args.manual_reserve and
+            (not args.rolling_24h or args.manual_reserve >= args.tidarr_limit)):
+        parser.error('Manual reserve must be smaller than the rolling Tidarr limit')
     if args.enable_sync and not (args.lidarr_url and args.tidarr_url and args.lidarr_api_key_file
                                  and args.tidarr_limit > 0):
         parser.error('Sync requires both origins, a Lidarr key file and a positive Tidarr limit')
@@ -191,7 +195,8 @@ def main():
                                 lidarr_key=read_secret(args.lidarr_api_key_file),
                                 tidarr_key=read_secret(args.tidarr_api_key_file) if args.tidarr_api_key_file else '',
                                 territory=args.territory, lidarr_limit=args.lidarr_limit,
-                                tidarr_limit=args.tidarr_limit, rolling_24h=args.rolling_24h, enabled=True)
+                                tidarr_limit=args.tidarr_limit, manual_reserve=args.manual_reserve,
+                                rolling_24h=args.rolling_24h, enabled=True)
         app = create_app(args.database, no_password=args.no_password,
                          password_hash=None if args.no_password else read_secret(args.admin_password_hash_file),
                          session_secret=read_secret(args.session_secret_file), trusted_hosts=args.trusted_host,
