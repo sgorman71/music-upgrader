@@ -506,8 +506,20 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             result = compare(data['library'], album)
             preview['exception'] = manual_exception(album, result)
             preview['best'] = dict(_explain(data['library'], [album], {'results': [result]})[0], album=album)
+        verifications = []
+        if cfg and cfg.enabled:
+            records = g.store._db.execute("""
+                SELECT v.snapshot_id,v.verified_at,b.metadata,a.metadata
+                FROM upgrade_verifications v
+                JOIN snapshots s ON s.id=v.snapshot_id JOIN albums a ON a.digest=s.library
+                JOIN snapshots prior ON prior.id=v.previous_id JOIN albums b ON b.digest=prior.library
+                WHERE s.album_id=? AND s.territory=? ORDER BY v.verified_at DESC""", key)
+            verifications = [dict(sid=result, at=at, previous=quality(json.loads(before)),
+                                  current=quality(json.loads(after))) for result, at, before, after in records]
         saved = comparison(data) if not state['rejected'] else None
-        return render_template('offline.html', view='album', saved=saved, preview=preview, manual_review=bool(followup), data=data, best=best, kept=state['kept'],
+        return render_template('offline.html', view='album', verifications=verifications,
+                               saved=saved, preview=preview, manual_review=bool(followup),
+                               data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),
                                lidarr_link=url_for('lidarr_album', sid=sid) if cfg and cfg.enabled
                                and 'lidarr_album' in app.view_functions and data['library'].get('available') is not False else None,

@@ -11,7 +11,7 @@ import stat
 import threading
 import time
 
-from flask import abort, g, redirect, render_template, request, session
+from flask import abort, url_for, g, redirect, render_template, request, session
 from waitress import serve
 from werkzeug.security import check_password_hash
 
@@ -85,6 +85,21 @@ def create_app(database, *, password_hash=None, no_password=False, session_secre
                 if request.method not in ('GET', 'HEAD') and 'owner' not in session:
                     abort(403)
                 return redirect('/login', 303)
+
+        if sync_config and sync_config.enabled:
+            from .v2_sync import verify_upgrade
+            app.jinja_env.globals.update(can_verify=True)
+
+            @app.post('/album/<sid>/verify')
+            def verify(sid):
+                client = LidarrClient(sync_config.lidarr_url, sync_config.lidarr_key)
+                try:
+                    current, outcome = verify_upgrade(g.store, sync_config, sid, client)
+                except KeyError:
+                    return redirect(url_for('detail', sid=sid, changed=1), 303)
+                except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+                    current, outcome = sid, 'unavailable'
+                return redirect(url_for('detail', sid=current, verification=outcome), 303)
 
         @app.get('/album/<sid>/lidarr')
         def lidarr_album(sid):

@@ -20,6 +20,8 @@ Album lists show up to 15 results per page. Enter a page number and press Enter 
 
 Upgrades compares your files with catalog quality. Open the edition in Tidarr to download it, or keep your current copy to hide that offer. A click never confirms an import. After Lidarr reports a library change, discovery reevaluates file quality. Verified 24-bit FLAC albums skip catalog work.
 
+After Lidarr imports a replacement, select **Verify Upgrade** beside **Open edition in Tidarr** on Upgrades or the album page. This reads the current Lidarr album, tracks and files directly without a Tidarr search. The replacement can have a different track count. Every track must have its own file. Complete 24-bit FLAC replacements reach Max Quality Obtained. Moving from lossy files to 16-bit FLAC schedules another check in 30–60 days. If Lidarr still shows the old quality, mixed files or missing details, the offer remains available. Retry after import finishes. Music Audit handles audio validation.
+
 **Review → Confirm Matches** shows recording ambiguities with a possible quality gain. A partial edition with a quality gain requires explicit confirmation before it appears in Upgrades. It must match the album or have consistent artist credits and pair at least four tracks covering at least two thirds of the library tracks. Unpaired titles may reflect different names, so compare both lists. When a bonus disc repeats a title as a labeled alternate take, a unique studio track can pair if its duration agrees within three seconds. Ambiguous duplicates remain unpaired.
 
 Album details compare your quality and track count with the Tidarr edition. Hi-Res indicates a possible 24-bit upgrade. Standard lossless alone does not confirm 24-bit audio.

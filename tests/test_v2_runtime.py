@@ -25,6 +25,79 @@ class RuntimeTests(unittest.TestCase):
                              session_secret=secrets.token_urlsafe(48))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Network')))
 
+    def verification(self, lossy=False):
+        from music_upgrader.v2_sync import SyncConfig
+        from test_v2_sync import fixtures
+        config = SyncConfig('https://library.invalid', 'https://catalog.invalid', 'fixture',
+                            enabled=True, rolling_24h=True, tidarr_limit=1500, manual_reserve=100)
+        client = create_app(self.database, no_password=True, sync_config=config,
+                            session_secret=self.settings['session_secret']).test_client()
+        store = self.enterContext(EvidenceStore(self.database))
+        lib = library()
+        if lossy:
+            lib['files'][0].update(codec='MP3', bits=None)
+        sid = store.ingest(lib, [candidate(9, catalog_quality='LOSSLESS' if lossy else 'HI_RES_LOSSLESS')],
+                           territory='US', search_complete=True)['snapshot_id']
+        db = store._db
+        db.execute("INSERT INTO sync_queue VALUES (1,'US','old',42)")
+        db.execute("INSERT INTO sync_jobs(album_id,territory,snapshot) VALUES (1,'US',?)", (sid,))
+        lidarr = self.enterContext(patch('music_upgrader.v2_runtime.LidarrClient')).return_value
+        f = fixtures(16 if lossy else 24)
+        lidarr.album.return_value = f['/api/v1/album/1']
+        lidarr.tracks.return_value = f['/api/v1/track']
+        lidarr.track_files.return_value = f['/api/v1/trackfile']
+        page = client.get('/').text
+        self.assertIn('Verify Upgrade', page)
+        self.assertIn('Verify Upgrade', client.get('/album/' + sid).text)
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        path = '/album/' + sid + '/verify'
+        self.assertEqual(client.post(path).status_code, 403)
+        lidarr.album.assert_not_called()
+        def verify():
+            return client.post(path, data=dict(csrf=csrf), follow_redirects=True).text
+        return client, db, lidarr, verify
+
+    def test_verify_replacement_with_new_track_count_and_stale_resubmit(self):
+        from music_upgrader.v2_sync import WAIT_FOR_CHANGE
+        client, db, api, verify = self.verification()
+        api.album.return_value['statistics'].update(trackCount=2, trackFileCount=2)
+        api.tracks.return_value.append(dict(api.tracks.return_value[0], id=6, trackNumber=2, trackFileId=7))
+        api.track_files.return_value.append(dict(api.track_files.return_value[0], id=7))
+        page = verify()
+        self.assertIn('Upgrade verified', page)
+        self.assertIn('All 2 tracks verified', page)
+        self.assertIn('16-bit FLAC → 24-bit FLAC', page)
+        self.assertNotIn('Verify Upgrade', client.get('/').text)
+        self.assertEqual(db.execute('SELECT due FROM sync_queue').fetchone()[0], WAIT_FOR_CHANGE)
+        verify()
+        api.album.assert_called_once_with(1)
+        self.assertEqual(db.execute('SELECT lidarr_used,tidarr_used FROM sync_state').fetchone(), (3, 0))
+        self.assertEqual(db.execute('SELECT count(*) FROM upgrade_verifications').fetchone()[0], 1)
+
+    def test_verify_lossy_to_cd_reschedules(self):
+        from music_upgrader.v2_sync import DAY
+        client, db, api, verify = self.verification(lossy=True)
+        self.assertIn('MP3 → 16-bit FLAC', verify())
+        delay, = db.execute('SELECT due-verified_at FROM sync_queue,upgrade_verifications').fetchone()
+        self.assertIn(delay, range(30 * DAY, 61 * DAY, DAY))
+        self.assertNotIn('Verify Upgrade', client.get('/').text)
+
+    def test_verify_preserves_offer_on_failure_or_partial_replacement(self):
+        client, db, api, verify = self.verification()
+        api.album.side_effect = ValueError('invalid response')
+        self.assertIn('Retry verification', verify())
+        api.album.side_effect = None
+        api.track_files.return_value[0]['mediaInfo']['audioBits'] = '16bit'
+        self.assertIn('does not show a higher quality', verify())
+        api.album.return_value['statistics'].update(trackCount=2, trackFileCount=2)
+        self.assertIn('could not confirm', verify())
+        api.tracks.return_value.append(dict(api.tracks.return_value[0], id=6, trackNumber=2, trackFileId=7))
+        api.track_files.return_value.append(dict(id=7, albumId=1, mediaInfo=dict(audioCodec='FLAC', audioBits='24bit')))
+        self.assertIn('mixed file qualities', verify())
+        self.assertEqual(db.execute('SELECT due FROM sync_queue').fetchone(), (42,))
+        self.assertEqual(db.execute('SELECT count(*) FROM snapshots').fetchone(), (1,))
+        self.assertIn('Verify Upgrade', client.get('/').text)
+
     def test_private_network_forms_and_settings(self):
         from music_upgrader.offline_watch import Watchlist
 

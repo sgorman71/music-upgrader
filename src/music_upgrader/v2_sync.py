@@ -16,7 +16,7 @@ from .offline_store import EvidenceStore, VERSION, _album
 from .policy import LOSSY
 from .offline_watch import Watchlist, LATEST_SQL
 from .v2_catalog import collect, _edition
-from .offline_choices import (comparison, initialize_manual, manual_choice, manual_exception,
+from .offline_choices import (choices, latest_id, comparison, initialize_manual, manual_choice, manual_exception,
                               manual_preview, recheck_interval, schedule)
 
 HOUR = 3600000
@@ -52,6 +52,9 @@ def initialize_sync(store):
     with store.atomic():
         db = store._db
         initialize_manual(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS upgrade_verifications(
+            snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id),
+            previous_id TEXT NOT NULL REFERENCES snapshots(id), verified_at INTEGER NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS sync_state(
             id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL DEFAULT 1,
             lidarr_used INTEGER NOT NULL DEFAULT 0, tidarr_used INTEGER NOT NULL DEFAULT 0,
@@ -413,6 +416,77 @@ def _detail(raw, aid):
     return _album(album)
 
 
+def _fingerprint(record):
+    data = [summary(record), record['statistics'].get('sizeOnDisk'), record.get('foreignAlbumId')]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def verify_upgrade(store, config, sid, client):
+    """Verify fresh Lidarr metadata only. Never touch the catalog or audio files."""
+    db = store._db
+    data = store.inspect(sid)
+    old = data['library']
+    aid, country = old['id'], data['territory']
+    key = aid, country
+    if (country != config.territory.upper() or latest_id(store, sid) != sid
+            or not choices(store, data)['upgrade']):
+        raise KeyError('Stale upgrade')
+
+    def read(fetch):
+        now = time.time_ns() // 1000000
+        if db.execute('SELECT 1 FROM library_backoff WHERE until_ms>?', (now,)).fetchone():
+            raise ValueError('Lidarr unavailable')
+        with store.atomic():
+            db.execute('UPDATE sync_state SET lidarr_used=lidarr_used+1')
+            if config.rolling_24h:
+                db.execute("""INSERT INTO sync_charges VALUES ('lidarr',?,1)
+                    ON CONFLICT(provider,at) DO UPDATE SET attempts=attempts+1""", (now,))
+        return fetch(aid)
+
+    record = read(client.album)
+    lib = _detail(record, aid)
+    for field in ('artist_id', 'musicbrainz_release_group_id'):
+        if old.get(field) and lib.get(field) and old[field] != lib[field]:
+            return sid, 'identity'
+    lib['artist'] = lib.get('artist') or old['artist']
+    lib['tracks'] = _track_list(read(client.tracks), aid)
+    lib['files'] = _files(read(client.track_files), aid)
+    lib['complete'] = contiguous(lib['tracks'], lib.get('disc_count'))
+    gate = eligibility(lib)
+    if gate not in ('ceiling', 'eligible') or not lib.get('title') or not lib.get('track_count'):
+        return sid, 'incomplete'
+    formats = {((f.get('codec') or '').lower(), f.get('bits')) for f in lib['files']}
+    if len(formats) != 1:
+        return sid, 'mixed'
+    ceiling = gate == 'ceiling'
+    if not ceiling and not (formats == {('flac', 16)} and
+                            any(f['codec'].lower() in LOSSY for f in old['files']) and
+                            all((f.get('bits') or 0) <= 16 or f['codec'].lower() in LOSSY for f in old['files'])):
+        return sid, 'unchanged'
+
+    now = time.time_ns() // 1000000
+    due = WAIT_FOR_CHANGE if ceiling else now + recheck_interval()
+    with store.atomic():
+        # Take the write lock after I/O and revalidate against concurrent discovery.
+        if not db.execute('UPDATE sync_queue SET fingerprint=? WHERE album_id=? AND territory=?',
+                          (_fingerprint(record), *key)).rowcount:
+            raise KeyError('Inventory changed')
+        if (latest_id(store, sid) != sid or not choices(store, data)['upgrade']
+                or manual_preview(db, key)):
+            raise KeyError('Stale upgrade')
+        meta = {} if ceiling else {k: data.get(k) for k in
+                                   ('manual', 'search_complete', 'search_total', 'search_pages', 'source_complete')}
+        result = store.ingest(lib, [] if ceiling else data['candidates'], territory=country,
+                              observed_at=max(now, (data.get('observed_at') or 0) + 1), **meta)
+        new = result['snapshot_id']
+        schedule(db, key, due)
+        db.execute('UPDATE sync_jobs SET snapshot=?,lossy=0 WHERE album_id=? AND territory=?', (new, *key))
+        db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?', key)
+        db.execute('INSERT INTO upgrade_verifications VALUES (?,?,?)', (new, sid, now))
+        Watchlist(store).refresh()
+    return new, 'verified'
+
+
 class Scheduler:
     """Drive one inventory refresh or one album per tick, without holding a lock during I/O."""
 
@@ -628,9 +702,7 @@ class Scheduler:
                 continue
             item = summary(record)
             if item['has_files']:
-                data = [item, stats.get('sizeOnDisk'), record.get('foreignAlbumId')]
-                fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-                current[aid] = (fingerprint, item)
+                current[aid] = (_fingerprint(record), item)
         now = self.now()
         with self.store.atomic():
             self.db.execute('UPDATE sync_state SET inventory_due=?,last_sync=?', (now + 6 * HOUR, now))
