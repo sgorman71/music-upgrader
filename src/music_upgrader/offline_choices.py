@@ -122,12 +122,23 @@ def _candidates(data):
             continue
         if (not row.get('rank') or not row['tidal_id']
                 or row['identity'] not in ('matched', 'uncertain')
-                or row['compatibility'] not in ('complete', 'review')
+                or row['compatibility'] not in ('complete', 'review', 'incomplete')
                 or row['catalog_tier'] not in ('LOSSLESS', 'HI_RES_LOSSLESS')):
             continue
+        partial = row['compatibility'] == 'incomplete'
+        if partial:
+            # Only human confirmation can promote a partial edition. Mixed
+            # baselines need complete coverage for the per-track gain check.
+            if row['quality'] != 'potential' or row['decision'] != 'review' or not row['matched']:
+                continue
+            strong_overlap = not row['credit_review'] and row['matched'] >= max(4, len(library['tracks']) * 2 / 3)
+            if row['identity'] != 'matched' and not strong_overlap:
+                continue
         pairs = [(i, j) for i, j, _ in row['alignment'] if i is not None]
-        if (len(pairs) != len(library['tracks']) or any(j is None for i, j in pairs)
-                or len({j for i, j in pairs}) != len(pairs)):
+        aligned = [j for i, j in pairs if j is not None]
+        if (sorted(i for i, j in pairs) != list(range(len(library['tracks'])))
+                or len(aligned) != row['matched'] or len(set(aligned)) != len(aligned)
+                or (not partial and len(aligned) != len(pairs))):
             continue
         album = data['candidates'][row['position'] - 1]
         if (album.get('sync_error') or album.get('stream_ready') is False

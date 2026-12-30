@@ -214,6 +214,11 @@ def _rows(left, right):
     demo_counts = [Counter(side.values()) for side in demos]
     missing_demos = {demos[0][id(a)]: a for a, b in pairs if a and not b and id(a) in demos[0]}
     unused = {songs[id(a)][0]: a for a, b in pairs if a and not b}
+    # A bonus disc can repeat a studio title as a demo or live version.
+    # Require a single original, a single studio take and corroborating time.
+    studio = Counter(songs[id(t)][0] for t in right if not songs[id(t)][1])
+    alternates = Counter(songs[id(t)][0] for t in right
+                         if any(_VARIANT.search(label) for label in songs[id(t)][1]))
     used = set()
     for a, b in pairs:
         inferred = False
@@ -227,6 +232,12 @@ def _rows(left, right):
                 a = missing_demos[key]
             elif key and counts[0][key] == counts[1][key] == 1 and key in unused:
                 a = unused[key]
+            elif (len(right) > len(left) and key and key in unused and counts[0][key] == studio[key] == 1
+                  and not songs[id(b)][1] and not songs[id(unused[key])][1]
+                  and alternates[key] == counts[1][key] - 1):
+                x, y = unused[key].get('duration_ms'), b.get('duration_ms')
+                if all(type(n) in (int, float) and n > 0 for n in (x, y)) and abs(x - y) <= 3000:
+                    a = unused[key]
             if a and id(a) in used:
                 a = None
             if a:

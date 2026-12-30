@@ -71,6 +71,21 @@ class OfflineDiscoveryTests(unittest.TestCase):
         alternative['musicbrainz_release_group_id'] = '22222222-2222-2222-2222-222222222222'
         self.assertEqual(discover(library, [known, alternative], search_complete=True)['status'], 'incomplete')
 
+    def test_bonus_demos_leave_unique_studio_recordings(self):
+        lib = release()
+        album = edition(songs=['Alpha', 'Beta', 'Gamma', 'Delta', 'Beta', 'Delta'])
+        for index, track in enumerate(album['tracks']):
+            if index >= 4:
+                track.update(disc=2, number=index - 3, version='2001 Demo Version')
+            else:
+                track.update(version='2025 Remastered Version', duration_ms=198000)
+        result = compare(lib, album)
+        self.assertEqual((result['decision'], result['matched'], result['extra']), ('recommend', 4, 2))
+        self.assertEqual([row['library'] for row in result['rows']], lib['tracks'] + [None, None])
+        album['tracks'][4]['version'] = ''
+        album['tracks'][3]['duration_ms'] = 260000
+        self.assertEqual(compare(lib, album)['missing'], 2)
+
     def test_demo_provenance_preserves_distinct_studio_recording(self):
         library = release(['Song', 'Another (demo)', 'Song (demo version)'])
         candidate = edition(songs=['Song (Previously Unreleased Demo Version)', 'Song',

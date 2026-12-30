@@ -42,7 +42,7 @@
 <div><small>Tidarr · {{ best.album.title }}</small><strong>{{ tier(best) }}</strong>
 <small>{{ best.album.tracks|length }} tracks · {% if best.catalog_tier=='HI_RES_LOSSLESS' %}Potential 24-bit FLAC{% elif best.catalog_tier=='LOSSLESS' %}24-bit unconfirmed{% else %}Catalog estimate{% endif %}</small></div>
 </div>
-<p>{{ {'potential':'Potential quality upgrade', 'none':'No quality improvement indicated'}.get(best.quality,'Quality comparison uncertain') }}{% if best.missing %} · <strong>{{ best.missing }} of your tracks are missing from this edition.</strong>{% endif %}</p>
+<p>{{ {'potential':'Potential quality upgrade', 'none':'No quality improvement indicated'}.get(best.quality,'Quality comparison uncertain') }}{% if best.missing %} · <strong>{{ best.missing }} of your tracks could not be paired.</strong>{% endif %}</p>
 {% endmacro %}
 {% macro compare(lib,best,review=false) %}
 {% if view=='album' %}{{ quality_pair(lib,best) }}{% endif %}
@@ -59,7 +59,7 @@
 <div class="pair"><strong>Library</strong><strong>Tidarr</strong></div>
 {% for left,right,variant in best.alignment %}
 <div class="pair"><span>{{ lib.tracks[left].title if left is not none else 'Extra track' }}</span>
-<span>{{ best.album.tracks[right].title if right is not none else 'Missing' }}
+<span>{% if right is not none %}{{ best.album.tracks[right].title }}{% if best.album.tracks[right].version %}<small>{{ best.album.tracks[right].version }}</small>{% endif %}{% else %}Unpaired{% endif %}
 {% if variant %}<small>Check version</small>{% endif %}</span></div>
 {% endfor %}</details>
 {% endif %}
@@ -84,7 +84,7 @@
 {% macro match(best,link,status) %}
 {% if best %}
 <p><strong>{{ best.album.title }}{% if best.album.version %} ({{ best.album.version }}){% endif %}</strong> · {{ tier(best) }}</p>
-{% if best.manual and best.missing %}<p role="alert">Warning · {{ best.missing }} library tracks unpaired in this manually confirmed edition.</p>{% endif %}
+{% if best.missing and status in ('review','recommend') %}<p role="alert">Warning · {{ best.missing }} library tracks unpaired. Check the track list before choosing this edition.</p>{% endif %}
 {% if best.compatibility=='unknown' %}
 <p>Complete track list unavailable for comparison. Track coverage is unverified.</p>
 {% else %}

@@ -56,6 +56,21 @@ class PortalTests(unittest.TestCase):
         self.assertIn('1 of your tracks', page)
         return sid, page, re.search('name="csrf" value="(.*?)"', page)[1]
 
+    def test_partial_upgrade_routes_to_review_before_acceptance(self):
+        from test_offline_discovery import release, edition
+        sid = self.save([edition(songs=['Alpha', 'Beta', 'Gamma'])], **release())
+        page = self.client.get('/review').text
+        self.assertIn(sid, page)
+        self.assertIn('1 library tracks unpaired', page)
+        self.assertIn(sid, self.client.get('/library?status=review').text)
+        self.assertNotIn('No action needed', self.client.get('/album/' + sid).text)
+        self.assertNotIn(sid, self.client.get('/').text)
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        revision = re.search('name="revision" value="(.*?)"', page)[1]
+        self.client.post('/choice/' + sid + '/accept', data=dict(csrf=csrf, revision=revision, target=5))
+        self.assertIn(sid, self.client.get('/').text)
+        self.assertNotIn(sid, self.client.get('/review').text)
+
     def test_partial_upgrade_can_be_selected(self):
         sid, page, csrf = self.partial()
         self.assertIn('Potential 24-bit FLAC', page)

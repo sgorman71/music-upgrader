@@ -84,6 +84,18 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(self.submit('accept', 40)['upgrade']['tidal_id'], 40)
         self.assertIsNone(self.save(candidate(1), candidate(22, version='Live'))['review'])
 
+    def test_uncertain_partial_requires_strong_overlap_and_quality_gain(self):
+        from test_offline_discovery import release, edition
+        songs = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Echo', 'Foxtrot']
+        lib = release(songs)
+        for count, expected in [(3, False), (4, True)]:
+            item = edition(songs=songs[:count])
+            state = self.save(item, lib=lib)
+            self.assertEqual(bool(state['review']), expected)
+            self.assertIsNone(state['upgrade'])
+            self.assertIsNone(self.save(dict(item, catalog_quality='LOSSLESS'), lib=lib)['review'])
+            self.assertIsNone(self.save(dict(item, stream_ready=False), lib=lib)['review'])
+
     def test_missing_conflicting_or_unverified_not_actionable(self):
         lib = dict(library(), musicbrainz_release_group_id='f0000000-0000-4000-8000-000000000001')
         for album in (candidate(2, catalog_quality='HIGH'),
