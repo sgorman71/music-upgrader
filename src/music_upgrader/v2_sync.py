@@ -16,7 +16,7 @@ from .metadata import contiguous, reported, rows, summary, text, track, unique_t
 from .offline_discovery import compare, eligibility, _usable
 from .offline_store import EvidenceStore, VERSION, _album
 from .policy import LOSSY
-from .offline_watch import Watchlist, LATEST_SQL
+from .offline_watch import LATEST_SQL, initialize_history, defer_catalog
 from .v2_catalog import collect, _edition
 from .offline_choices import (choices, latest_id, comparison, initialize_manual, manual_choice, manual_exception,
                               manual_preview, recheck_interval, schedule)
@@ -51,9 +51,12 @@ class SyncConfig:
 
 
 def initialize_sync(store):
+    initialize_history(store)
     with store.atomic():
         db = store._db
         initialize_manual(db)
+        # Retire the overlay without changing routine deadlines or request history.
+        db.execute('UPDATE watches SET active=0, next_check_at=NULL WHERE active=1')
         db.execute("""CREATE TABLE IF NOT EXISTS upgrade_verifications(
             snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id),
             previous_id TEXT NOT NULL REFERENCES snapshots(id), verified_at INTEGER NOT NULL)""")
@@ -103,25 +106,24 @@ def initialize_sync(store):
         db.execute("""INSERT OR IGNORE INTO sync_cycle(territory,inventory)
                       SELECT DISTINCT q.territory, s.inventory_due-? FROM sync_queue q,sync_state s
                       WHERE s.inventory_due>=?""", (6 * HOUR, 6 * HOUR))
-        # Bring incomplete imports forward once, preserving watch dates and
+        # Bring incomplete imports forward once,
         # letting the normal dispatch gate apply holds and provider cooldowns.
         if db.execute("""SELECT 1 FROM sync_queue q LEFT JOIN sync_jobs j USING(territory,album_id)
                          WHERE j.album_id IS NULL LIMIT 1""").fetchone():
             legacy = db.execute(f"""SELECT q.territory,q.album_id,coalesce(c.inventory,0),
-                                    a.metadata,json_extract(d.outcome,'$.status'),w.active
+                                    a.metadata,json_extract(d.outcome,'$.status')
                 FROM sync_queue q JOIN sync_cycle c ON c.territory=q.territory
                 LEFT JOIN sync_jobs j USING(territory,album_id)
                 LEFT JOIN ({LATEST_SQL}) s USING(territory,album_id)
                 LEFT JOIN albums a ON a.digest=s.library
                 LEFT JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
-                LEFT JOIN watches w ON w.territory=q.territory AND w.album_id=q.album_id
                 WHERE j.album_id IS NULL""", (VERSION,)).fetchall()
-            for territory, aid, queued, body, label, watching in legacy:
+            for territory, aid, queued, body, label in legacy:
                 lossy = any((f.get('codec') or '').lower() in LOSSY
                             for f in json.loads(body or '{}').get('files') or [])
                 db.execute('INSERT INTO sync_jobs(territory,album_id,queued,lossy) VALUES (?,?,?,?)',
                            (territory, aid, queued, lossy))
-                if label == 'incomplete' and not watching:
+                if label == 'incomplete':
                     db.execute('UPDATE sync_queue SET due=min(due,?) WHERE territory=? AND album_id=? AND due<>?',
                                (queued, territory, aid, WAIT_FOR_CHANGE))
 
@@ -152,7 +154,7 @@ def _stagger_existing(store, country, now):
             return
         _queue_imports(db, country, now)
         for row in list(_work(db, country)):
-            if (not row['id'] or row['snapshot'] != row['id'] or row['next_check_at']
+            if (not row['id'] or row['snapshot'] != row['id']
                     or row['due'] in (WAIT_FOR_CHANGE, PRIORITY_RECHECK) or row['held']
                     or row['reason'] == 'Lookup failed'):
                 continue
@@ -234,10 +236,9 @@ def _work(db, country):
     cursor = db.execute(f"""
         WITH latest AS ({LATEST_SQL})
         SELECT q.album_id, q.fingerprint, q.due, j.queued, j.snapshot, j.lossy, j.retry, j.reason,
-               w.next_check_at, s.id, d.outcome, c.until_ms, {hold}
+               s.id, d.outcome, c.until_ms, {hold}
         FROM sync_queue q
         LEFT JOIN sync_jobs j ON j.album_id=q.album_id AND j.territory=q.territory
-        LEFT JOIN watches w ON w.album_id=q.album_id AND w.territory=q.territory AND w.active=1
         LEFT JOIN latest s ON s.album_id=q.album_id AND s.territory=q.territory
         LEFT JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
         LEFT JOIN catalog_suppressions c ON c.album_id=q.album_id AND c.territory=q.territory
@@ -250,20 +251,24 @@ def _work(db, country):
     return cursor
 
 
-def _timing(row, enabled, discovery_due):
+def discovery_start(db):
+    row = db.execute('SELECT discovery_due FROM watch_settings').fetchone()
+    return row[0] if row else 0
+
+
+def _timing(row, discovery_due):
     routine = max(row['due'], discovery_due)
-    watch = row['next_check_at'] if enabled and row['due'] != WAIT_FOR_CHANGE else None
     gate = max(row['retry'] or 0, row['until_ms'] or 0, row['next_retry_at'] or 0)
-    return max(min(routine, watch) if watch is not None else routine, gate), watch
+    return max(routine, gate)
 
 
-def _bucket(row, decision, now, watch):
+def _bucket(row, decision, now):
     state = decision.get('status')
     if state in ('unknown', 'unavailable') and row['snapshot'] == row['id']:
         return 'unknown'
     if state == 'ceiling' and row['due'] == WAIT_FOR_CHANGE:
         return 'ceiling'
-    if not state or row['snapshot'] != row['id'] or row['due'] <= now or (watch and watch <= now):
+    if not state or row['snapshot'] != row['id'] or row['due'] <= now:
         return 'pending'
     if (row['reason'] or state == 'incomplete' or not decision.get('evidence_complete')
             or not decision.get('search_complete') or decision.get('reason') == 'hires_unverified'):
@@ -294,16 +299,16 @@ def progress(store, config=None, *, now=None):
     else:
         counts['unknown'] = db.execute('SELECT count(*) FROM sync_gaps WHERE territory=?',
                                        (country,)).fetchone()[0]
-        enabled, discovery_due = db.execute('SELECT enabled,discovery_due FROM watch_settings').fetchone() or (1, 0)
+        discovery_due = discovery_start(db)
         for row in _work(db, country):
-            due, watch = _timing(row, enabled, discovery_due)
-            bucket = _bucket(row, json.loads(row['outcome'] or '{}'), now, watch)
+            due = _timing(row, discovery_due)
+            bucket = _bucket(row, json.loads(row['outcome'] or '{}'), now)
             counts[bucket] += 1
             if bucket not in ('ceiling', 'checked'):
                 queued = row['queued'] or inventory
                 # The priority marker is not a timestamp.
                 deadline = queued if row['due'] == PRIORITY_RECHECK else row['due']
-                since = min(queued, deadline, watch or WAIT_FOR_CHANGE)
+                since = min(queued, deadline)
                 oldest = min(oldest, since) if oldest is not None else since
             if row['held'] or max(row['next_retry_at'] or 0, row['until_ms'] or 0, row['retry'] or 0) > now:
                 held += 1
@@ -548,7 +553,6 @@ def verify_upgrade(store, config, sid, client):
         db.execute('INSERT INTO upgrade_verifications VALUES (?,?,?)', (new, sid, now))
         if omitted:
             db.execute('INSERT INTO verification_omissions VALUES (?,?)', (new, json.dumps(omitted)))
-        Watchlist(store).refresh()
     return new, 'verified'
 
 
@@ -562,8 +566,8 @@ class Scheduler:
         self.stop = stop
         self.country = config.territory.upper()
         self.now = clock or (lambda: time.time_ns() // 1000000)
-        self.watch = Watchlist(store, clock=self.now)
         initialize_sync(store)
+        self.discovery_due = discovery_start(self.db)
         self.db.execute('INSERT OR IGNORE INTO sync_cycle(territory) VALUES(?)', (self.country,))
         if config.enabled:
             with store.atomic():
@@ -684,7 +688,7 @@ class Scheduler:
                     delay = max(delay, 90 * 60000 * 2 ** (level - 1))
                     self.db.execute('UPDATE sync_batch SET throttled=1')
                 if catalog:
-                    self.watch.defer(self.now() + delay)
+                    defer_catalog(self.db, self.now() + delay)
                 else:
                     self._library_retry(delay)
             if not catalog:
@@ -776,12 +780,10 @@ class Scheduler:
             self.db.executemany('INSERT INTO sync_gaps VALUES (?,?)', ((self.country, aid) for aid in unknown))
             existing = dict(self.db.execute('SELECT album_id,fingerprint FROM sync_queue WHERE territory=?',
                                             (self.country,)))
-            watched = dict(self.db.execute("SELECT album_id,next_check_at FROM watches "
-                                           "WHERE territory=? AND active=1", (self.country,)))
             due = {}
             removed = []
             lossy = set()
-            # A migration supplies evidence and watches but no live queue. Compare the
+            # A migration supplies evidence but no live queue. Compare the
             # overlapping fields first, then establish the size-aware live fingerprint.
             for aid, digest, body in self.db.execute(f"""SELECT s.album_id,s.library,a.metadata FROM ({LATEST_SQL}) s
                     JOIN albums a ON a.digest=s.library WHERE s.territory=?""", (self.country,)):
@@ -804,8 +806,6 @@ class Scheduler:
                     continue
                 if eligibility(saved) == 'ceiling':
                     due[aid] = WAIT_FOR_CHANGE
-                elif aid in watched:
-                    due[aid] = max(now + self.recheck, watched[aid] or 0)
                 else:
                     due[aid] = now + HOUR + int(fingerprint[:12], 16) % (self.recheck - HOUR)
             self.db.executemany("""INSERT INTO sync_queue VALUES (?,?,?,?)
@@ -826,7 +826,6 @@ class Scheduler:
             self.db.executemany('DELETE FROM sync_queue WHERE album_id=? AND territory=?',
                                 ((aid, self.country) for aid in existing.keys() - current.keys() - unknown))
             self.db.execute('DELETE FROM sync_cache WHERE expires<=?', (now,))
-            self.watch.refresh()
             if not existing:
                 _queue_imports(self.db, self.country, now)
 
@@ -836,37 +835,35 @@ class Scheduler:
 
     def _next(self, *, prepare=False, peek=False):
         now = self.now()
-        turn, *served = self.db.execute('SELECT turn,initial,watch,ordinary FROM sync_cycle WHERE territory=?',
+        turn, *served = self.db.execute('SELECT turn,initial,ordinary FROM sync_cycle WHERE territory=?',
                                         (self.country,)).fetchone()
         best = {}
         prepared = {aid for aid, in self.db.execute(
             "SELECT album_id FROM sync_steps WHERE territory=? AND step='library_ready'",
             (self.country,))} if prepare else set()
         for row in _work(self.db, self.country):
-            due, watch = _timing(row, self.watch.enabled, self.watch.discovery_due)
+            due = _timing(row, self.discovery_due)
             if row['held'] or due > now or row['album_id'] in prepared:
                 continue
             outcome = json.loads(row['outcome'] or '{}')
-            if watch is not None and watch <= now:
-                group = 1
-            elif not row['snapshot'] or not outcome or outcome['status'] == 'incomplete':
+            if not row['snapshot'] or not outcome or outcome['status'] == 'incomplete':
                 group = 0
             else:
-                group = 2
+                group = 1
             # Every fourth turn serves the oldest even with a steady stream of lossy records.
             prefer = served[group] % 4 != 3 and row['lossy']
-            key = (row['due'] != PRIORITY_RECHECK, not prefer, watch if group == 1 else row['due'], row['album_id'])
+            key = (row['due'] != PRIORITY_RECHECK, not prefer, row['due'], row['album_id'])
             if group not in best or key < best[group][0]:
                 best[group] = key, row
-        for offset in range(4):
-            slot = (turn + offset) % 4
-            group = (0, 0, 1, 2)[slot]
+        for offset in range(3):
+            slot = (turn + offset) % 3
+            group = (0, 0, 1)[slot]
             if group in best:
                 if peek:
                     return True
-                column = ('initial', 'watch', 'ordinary')[group]
+                column = ('initial', 'ordinary')[group]
                 self.db.execute(f'UPDATE sync_cycle SET turn=?,{column}={column}+1 WHERE territory=?',
-                                ((slot + 1) % 4, self.country))
+                                ((slot + 1) % 3, self.country))
                 row = best[group][1]
                 return row['album_id'], row['fingerprint']
         return None
@@ -890,7 +887,7 @@ class Scheduler:
         if self.repairs is None:
             now = self.now()
             self.repairs = [
-                (r['album_id'], r['fingerprint'], _timing(r, self.watch.enabled, self.watch.discovery_due)[0])
+                (r['album_id'], r['fingerprint'], _timing(r, self.discovery_due))
                 for r in _work(self.db, self.country)
                 if not r['held'] and r['snapshot'] != r['id']
                 and max(r['retry'] or 0, r['until_ms'] or 0, r['next_retry_at'] or 0) <= now
@@ -911,7 +908,6 @@ class Scheduler:
                 schedule(self.db, (aid, self.country), self.now() + recheck_interval())
             return
         manual_choice(self.store, current[0], 'confirmed', token, '', self.now(), recheck_interval())
-        self.watch.refresh()
 
     def _preview(self, aid, tid, token):
         # A separate checkpoint chain lets previews resume across batch boundaries.
@@ -1000,7 +996,6 @@ class Scheduler:
                                              for f in library['files']), self.country, aid))
                             self.db.execute('UPDATE sync_queue SET due=? WHERE territory=? AND album_id=?',
                                             (now, self.country, aid))
-                            self.watch.refresh()
                         self._state('preparing_library')
                         return 'running'
                     if preparing:
@@ -1028,16 +1023,12 @@ class Scheduler:
                     else:
                         self.db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?',
                                         (aid, self.country))
-                    self.watch.refresh()
                     if gate == 'eligible':
                         self._batch_used(request=False)
                     meaningful = _meaningful(self.store, result)
                     due = now + (recheck_interval() if meaningful else self.recheck)
                     if gate == 'ceiling':
                         due = WAIT_FOR_CHANGE
-                    watch = self.watch.get(aid, self.country)
-                    if watch and watch['active'] and self.watch.enabled:
-                        due = max(due, watch['next_check_at'] or 0)
                     self.db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?',
                                     (due, aid, self.country))
                     self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, aid))
@@ -1061,7 +1052,6 @@ class Scheduler:
                 self._library_retry(60000)
             else:
                 with self.store.atomic():
-                    self.watch.failed(aid, self.country)
                     self._retry(aid, 'Lookup failed')
         else:
             state = 'running'

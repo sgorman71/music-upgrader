@@ -7,12 +7,6 @@
 <style>
 {% include 'offline-style.html' %}
 </style>
-{% macro action(name, text) %}
-<form method="post" action="{{ url_for('change', sid=data.decision.snapshot_id,action=name) }}">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-{% if name=='confirm' %}<label><input type="checkbox" name="submitted" value="yes" required> I submitted this request outside Upgrader.</label>{% endif %}
-<button>{{ text }}</button></form>
-{% endmacro %}
 {% macro followup(row) -%}
 {% if row.next_step %}{{ row.next_step }}{% if row.eligible_at %} Eligible from {{ row.eligible_at|local_time }}.{% endif %}{% endif %}
 {%- endmacro %}
@@ -64,10 +58,6 @@
 {% endfor %}</details>
 {% endif %}
 {% endmacro %}
-{% macro deadline(at) %}
-{% if coverage.blocker %}<small>{{ coverage.blocker }}</small>{% endif %}
-{% if at %}<small>{{ 'Queued since' if at <= g.now else 'Next check due' }} · {{ at|local_time }}</small>{% endif %}
-{% endmacro %}
 {% macro discovery() %}
 <section class="coverage">
 <div class="line"><strong>Discovery · {{ coverage.state }}</strong></div>
@@ -104,7 +94,7 @@
 <a class="skip" href="#main-content">Skip to content</a><header><div class="wrap">
 <strong>♫ &nbsp; Music Upgrader</strong>{% if not v2_runtime %}<small>Offline preview</small>{% endif %}
 <nav aria-label="Main navigation">
-{% for key in ['upgrades','review','watchlist','library','settings'] %}
+{% for key in ['upgrades','review','library','settings'] %}
 <a href="{{ '/' if key=='upgrades' else '/'+key }}" {% if view==key or (view=='matching' and key=='review') %}aria-current="page"{% endif %}>{{ key|title }}</a>
 {% endfor %}
 </nav></div></header>
@@ -136,7 +126,7 @@
 {% set lib=item.library %}
 <article>
 <div class="line"><strong>{{ remaining }} remaining this pass</strong><small>Checked {{ item.observed_at|local_time }}</small></div>
-<div class="album-heading"><div><h2>{{ lib.title }}</h2><p>{{ lib.artist }} · {{ item.territory }} · {{ quality(lib) }}</p></div>{{ shortcuts(lib, item.territory) }}</div>
+<div class="album-heading"><div><h2>{{ lib.title }}{% if album_year(lib) %} ({{ album_year(lib) }}){% endif %}</h2><p>{{ lib.artist }} · {{ item.territory }} · {{ quality(lib) }}</p></div>{{ shortcuts(lib, item.territory) }}</div>
 <details open><summary>Library tracks · {{ lib.tracks|length }}</summary>
 <ol>{% for t in lib.tracks %}<li>{{ t.title }}{% if t.version %} ({{ t.version }}){% endif %}</li>{% endfor %}</ol></details>
 <form method="post" action="{{ url_for('matching', agent=1 if agent else none) }}" class="queue-form">
@@ -173,7 +163,6 @@
 'identity':'The Lidarr album identity changed. Check the album before retrying.',
 'unavailable':'Could not read the latest Lidarr details. Check Lidarr access and retry.'}.get(request.args.get('verification')) %}
 {% if issue %}<p role="alert">{{ issue }} Your upgrade opportunity is still saved.</p>{% endif %}
-{% if request.args.get('stopped') and watch and not watch.active %}<p role="status">Stopped watching. Routine library checks continue.</p>{% endif %}
 {% if request.args.get('changed') %}<p role="alert">{% if data.manual=='confirmed' and not preview %}Showing the latest saved match. Quality was assessed separately.{% else %}This comparison changed. Review the latest evidence before deciding again.{% endif %}</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Decision saved. <a href="/">Upgrades</a> · <a href="/review">Review queue</a></p>{% endif %}
 {% if d.status!='unavailable' %}
@@ -232,7 +221,7 @@
 <small>Quality is estimated from the catalog. Downloads happen in Tidarr. Lidarr updates your library.</small>
 {% if state.alternatives|length > 1 %}<details><summary>Other editions</summary>
 {% for other in state.alternatives if other!=best %}<p>{{ other.album.title }} · {{ tier(other) }} · {{ other.matched }} paired</p>{% endfor %}</details>{% endif %}
-{% elif d.status=='no_upgrade' and best and best.catalog_tier in ('HIGH','LOW') and watch and watch.active %}
+{% elif d.status=='no_upgrade' and best and best.catalog_tier in ('HIGH','LOW') %}
 <h2>Found on Tidal · Waiting for better quality</h2>
 <p>Your copy is {{ quality(lib) }}. Tidarr lists {{ best.album.title }}{% if best.album.version %} ({{ best.album.version }}){% endif %} as {{ tier(best) }}. No lossless improvement was identified.</p>
 <p>{{ best.matched }} of {{ best.matched + best.missing }} tracks paired · No action needed.</p>
@@ -269,19 +258,8 @@
 {% if item.active %}{{ decide(d.snapshot_id,state.revision,'undo',item.id,'Undo') }}{% endif %}</div>{% endfor %}</details>{% endif %}
 </article>
 {% endif %}
-<article><h2>Watchlist</h2>
-{% if watch and watch.active %}
-<p>{{ watch.label }}</p>{{ deadline(watch.next_check_at) }}
-{{ action('stop','Stop watching') }}
-<small>Stopping this watch keeps routine library checks enabled.</small>
-{% elif d.status not in ('ceiling','unavailable') %}{{ action('watch','Watch album') }}{% endif %}
-{% if watch and watch.requested_at is not none %}<p>Request recorded {{ watch.requested_at|local_time }}</p>
-{% elif d.status=='not_found' and (not preview or preview.state=='failed') %}
-{{ action('confirm','Record request and watch') }}{% endif %}
-<small>Watching never submits a request. <a href="/settings">Discovery settings</a></small>
-{% if history %}<details><summary>History</summary>{% for item in history %}
-<p>{{ item.event|replace('_',' ')|capitalize }} · {{ item.at|local_time }}</p>{% endfor %}</details>{% endif %}
-</article>
+{% if request_dates %}<article><h2>Request history</h2>
+{% for at in request_dates %}<p>Request recorded · {{ at|local_time }}</p>{% endfor %}</article>{% endif %}
 {% else %}
 <h1>{{ view|title }}</h1>
 {% if view=='settings' %}
@@ -302,7 +280,7 @@ Manual comparisons · {{ sync.tidarr_used - sync.background_used }} reads · {{ 
 <form method="post" action="/settings/discovery"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="{{ 'resume' if sync.paused else 'pause' }}">{{ 'Resume' if sync.paused else 'Pause' }} discovery</button></form>
 {% else %}<p>Saved evidence only · Live checks off</p>{% endif %}
-<p>Watch interval · {% if g.watch.enabled %}{{ g.watch.interval // 3600000 }} hours{% else %}Off{% endif %}</p><p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
+<p>Tidarr links · {{ 'Edition' if edition else 'Artist and album search' if search else 'Disabled' }}</p>
 <small>{{ version }}</small></article>
 {% if v2_runtime and not config.NO_PASSWORD %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>{% endif %}
 {% else %}
@@ -311,11 +289,6 @@ Manual comparisons · {{ sync.tidarr_used - sync.background_used }} reads · {{ 
 <select name="status" aria-label="Discovery status"><option value="">All Outcomes</option>
 {% for code,label in filters.items() %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button>Filter</button></form>
-{% elif view=='watchlist' %}
-<nav class="tabs" aria-label="Watchlist sections"><a href="/watchlist" {% if status!='missing' %}aria-current="page"{% endif %}>Watching &amp; requested</a>
-<a href="/watchlist?status=missing" {% if status=='missing' %}aria-current="page"{% endif %}>Missing from Tidarr</a></nav>
-<p>{{ 'Open an album to request it. Requests are optional.' if status=='missing' else 'Availability changes stay here. Better editions appear in Upgrades.' }}</p>
-{% if coverage.blocker %}<p role="status">{{ coverage.blocker }} <a href="/settings">Discovery settings</a></p>{% endif %}
 {% elif view=='review' %}
 <div class="metrics review-panels">
 <a href="/review" {% if status!='manual' %}aria-current="page"{% endif %}><strong>{{ counts.confirm }}</strong>Confirm Matches<small>Check proposed editions</small></a>
@@ -327,26 +300,21 @@ Manual comparisons · {{ sync.tidarr_used - sync.background_used }} reads · {{ 
 {% else %}
 <div class="metrics"><a href="/"><strong>{{ counts.upgrades }}</strong> Potential Upgrade{{ 's' if counts.upgrades!=1 }}</a>
 <a href="/review"><strong>{{ counts.review }}</strong> To review</a>
-<a href="/watchlist"><strong>{{ watching }}</strong> Watching</a></div>
+</div>
 {% if view=='upgrades' %}{{ discovery() }}
 {% if rows %}<p>Compare catalog quality, then open the edition in Tidarr to download. We’ll check for changes in Lidarr.</p>{% endif %}
 {% endif %}
 {% endif %}
 {% for row in rows %}
-{% set lib=row if view=='watchlist' else row.library %}
+{% set lib=row.library %}
 <article><div class="line"><div><a href="/album/{{ row.snapshot_id }}"><strong>{{ lib.title }}</strong></a>
 <small>{{ lib.artist }} · {{ row.territory }}{% if row.kept %} · Kept current files{% endif %}{% if not row.best %} · {{ quality(row.library) }}{% endif %}</small></div>
-{% if view=='watchlist' %}<div>{{ row.label }}
-{% if row.requested_at %}<small>Requested · {{ row.requested_at|local_time }}</small>{% endif %}
-{% if row.reason=='hires_unverified' %}<small>{{ outcome(row.decision,row.reason) }}</small>{% endif %}
-{% if row.next_check_at %}<small>{{ 'Queued since' if row.next_check_at<=g.now else 'Next check due' }} · {{ row.next_check_at|local_time }}</small>{% endif %}</div>
-{% else %}
 {% if view=='library' %}<span class="hint" tabindex="0" aria-describedby="hint-{{ loop.index }}">{% endif %}
 {% if row.manual_review %}<a href="/album/{{ row.snapshot_id }}">{{ 'Retry comparison' if row.stage=='failed' else 'Review manual match' if row.stage=='ready' else 'Check manually' }} →</a>
 {% elif row.best %}<strong>{{ quality(lib) }} → {{ tier(row.best) }}</strong>
 {% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}
 {% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ row.explanation or status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }} {{ followup(row) }}</span></span>{% endif %}
-{% endif %}</div>
+</div>
 {% if row.best %}{{ match(row.best,row.link,row.status,row.snapshot_id) }}
 {% if row.revision %}{{ compare(lib,row.best,view=='review') }}{{ controls(row.snapshot_id,row.revision,row.best,row.status) }}{% endif %}
 {% endif %}</article>
@@ -360,7 +328,6 @@ Manual comparisons · {{ sync.tidarr_used - sync.background_used }} reads · {{ 
 {% if counts.review %}<a href="/review">Review {{ counts.review }} albums →</a>
 {% elif coverage.blocker %}<a href="/settings">Check discovery status →</a>{% endif %}{% endif %}
 {% elif view=='review' %}{{ 'No manual comparisons need attention. Clear matches are saved automatically.' if status=='manual' else 'No proposed matches need confirmation.' }}
-{% elif view=='watchlist' %}No albums in this group. <a href="/library">Browse library</a>
 {% elif status and status in labels %}No albums match “{{ labels[status] }}” for this search. <a href="/library?q={{ q|urlencode }}">Show all outcomes</a>
 {% else %}No albums on this page. <a href="/library">Clear filters</a>{% endif %}</article>{% endfor %}
 {% if pages > 1 %}

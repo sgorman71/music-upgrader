@@ -81,6 +81,20 @@ def _status(decision):
             'incomplete': 'incomplete', 'review': 'review'}[decision]
 
 
+def initialize_history(store):
+    """Keep imported request history and shared discovery settings available."""
+    with store.atomic():
+        for statement in _SCHEMA:
+            store._db.execute(statement)
+
+
+def defer_catalog(db, until_ms):
+    if type(until_ms) is not int or until_ms < 0:
+        raise ValueError('Invalid cooldown')
+    db.execute("""INSERT INTO catalog_cooldown VALUES (1,?)
+                  ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)""", (until_ms,))
+
+
 def set_discovery_settings(store, settings, *, backoff_level=0):
     """Validate the detached v1 policy during migration. No v1 runtime dependency."""
     from .settings import BOUNDS
@@ -118,9 +132,8 @@ class Watchlist:
         self.interval = interval_ms
         self.store = store
         self.db = store._db
+        initialize_history(store)
         with store.atomic():
-            for statement in _SCHEMA:
-                self.db.execute(statement)
             settings = self.db.execute('SELECT enabled,hours,discovery_due FROM watch_settings').fetchone()
             if settings:
                 self.enabled = bool(settings[0])
@@ -335,10 +348,7 @@ class Watchlist:
 
     def defer(self, until_ms):
         """Record the shared provider cooldown without shortening an existing pause."""
-        if type(until_ms) is not int or until_ms < 0:
-            raise ValueError('Invalid cooldown')
-        self.db.execute("""INSERT INTO catalog_cooldown VALUES (1,?)
-                           ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)""", (until_ms,))
+        defer_catalog(self.db, until_ms)
 
     def failed(self, album_id, territory):
         key = album_id, territory.upper()

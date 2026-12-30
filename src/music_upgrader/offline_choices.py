@@ -420,8 +420,6 @@ def matching_queue(store, cutoff=None):
           AND json_extract(s.search,'$.search_pages')>0
           AND coalesce(m.sequence,0)<=?
           AND NOT EXISTS (SELECT 1 FROM review_deferrals h WHERE h.snapshot_id=s.id AND h.until_ms>?)
-          AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.album_id=s.album_id
-                          AND w.territory=s.territory AND w.active=1)
           AND NOT EXISTS (SELECT 1 FROM manual_previews p WHERE p.album_id=s.album_id
                           AND p.territory=s.territory)
           AND NOT EXISTS (SELECT 1 FROM sync_gaps g WHERE g.album_id=s.album_id AND g.territory=s.territory)

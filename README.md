@@ -2,7 +2,7 @@
 
 For the discovery-only service use the [v2 runtime and cutover guide](docs/v2-service.md). Build with Dockerfile.v2. Password protection defaults to on. Only use `--no-password` on a trusted private network. The default Dockerfile and following coordinator instructions still describe v1.
 
-Start with **Upgrades** for better catalog editions and **Review** for recordings that need a decision. **Watchlist** tracks requests and missing releases. Library holds all saved assessments. The discovery summary shows coverage and provider limits. See the [workflow guide](docs/v2-service.md#daily-use).
+Start with **Upgrades** for better catalog editions and **Review** for recordings that need a decision. Use **Review → Find Missing Albums** to match missing releases. Album pages retain previous request dates. Library holds all saved assessments. The discovery summary shows coverage and provider limits. See the [workflow guide](docs/v2-service.md#daily-use).
 
 For one-at-a-time matching, open **Review → Find Missing Albums**. The [guided matching workflow](docs/v2-service.md#guided-matching) includes a link format and a short handoff prompt for a browser agent.
 

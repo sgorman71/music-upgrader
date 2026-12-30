@@ -3,6 +3,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import secrets
+import time
 from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -15,7 +16,7 @@ from .offline_store import _explain
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
 from .offline_store import EvidenceStore, VERSION
-from .offline_watch import Watchlist, LATEST_SQL
+from .offline_watch import initialize_history, LATEST_SQL
 
 PAGE_SIZE = 15
 STATUS_HELP = {
@@ -26,7 +27,7 @@ STATUS_HELP = {
     'hires_unverified': 'The album matches in lossless quality. The saved catalog data cannot confirm Hi-Res availability.',
     'incomplete': 'The saved Tidarr search is incomplete. No action needed.',
     'edition': 'A Tidarr edition is missing details needed for comparison.',
-    'not_found': 'No matching edition was identified in the completed Tidarr search. Watching is optional.',
+    'not_found': 'No matching edition was identified in the completed Tidarr search.',
     'ceiling': 'You already have 24-bit FLAC. Upgrader skips further searches for this album.',
     'unknown': 'File quality information is incomplete.',
     'coverage': 'The saved tracks and files cannot be paired one to one.',
@@ -122,12 +123,12 @@ def explain_catalog(row, data):
                               + '.' if gaps else STATUS_HELP['edition'])
     elif row['status'] == 'not_found' and not data.get('manual'):
         row['explanation'] = (STATUS_HELP['not_found'] if row['candidate_count'] else
-                              'Tidarr returned no albums for this search. Watching is optional.')
+                              'Tidarr returned no albums for this search.')
 
 
 def follow_up(rows, cfg, detail=False):
     """Report the same per-album holds and deadlines the scheduler uses."""
-    from .v2_sync import _work, _timing, status, WAIT_FOR_CHANGE
+    from .v2_sync import _work, _timing, discovery_start, status, WAIT_FOR_CHANGE
     targets = {r['snapshot_id']: r for r in rows if detail or r['status'] in
                ('coverage', 'unknown', 'pending', 'incomplete', 'edition', 'not_found')}
     if not targets:
@@ -137,11 +138,12 @@ def follow_up(rows, cfg, detail=False):
     if not cfg or not cfg.enabled:
         return
     info = status(g.store, cfg, now=g.now)
+    start = discovery_start(g.store._db)
     for item in _work(g.store._db, cfg.territory.upper()):
         row = targets.get(item['id'])
         if not row:
             continue
-        due, _ = _timing(item, g.watch.enabled, g.watch.discovery_due)
+        due = _timing(item, start)
         if item['held']:
             message = 'Automatic checks are on hold for this album.'
         elif info['paused']:
@@ -159,6 +161,11 @@ def follow_up(rows, cfg, detail=False):
         row['next_step'] = message
 
 
+def album_year(album):
+    year = str(album.get('release_date') or '').split('-')[0]
+    return year if len(year) == 4 and year.isdecimal() and year != '0000' else None
+
+
 def tidal_request_url(album, territory):
     fields = {
         'prefill_What sort of content is missing?': 'Album',
@@ -166,8 +173,7 @@ def tidal_request_url(album, territory):
         'prefill_What is the album or track name?': album.get('title'),
         'prefill_Where do you live (country)?': 'United States of America' if territory == 'US' else territory,
     }
-    year = str(album.get('release_date') or '').split('-')[0]
-    if len(year) == 4 and year.isdecimal() and year != '0000':
+    if year := album_year(album):
         fields['prefill_...or the release year?'] = year
     return 'https://airtable.com/appB0CX2YVdBq18jB/shrCdaNj2xRMOVROe?' + urlencode(
         {key: value for key, value in fields.items() if value})
@@ -193,36 +199,18 @@ def validate_link(template, token):
         raise ValueError('Invalid Tidarr URL template')
 
 
-def watch_result(watch, decision):
-    if watch.get('active') and watch['decision'] == 'not_found':
-        return 'Waiting for a matching edition in Tidarr'
-    label = LABELS[decision['status']]
-    previous = watch['label'].partition(' · Previously: ')[2]
-    return label + (' · Previously: ' + previous if previous else '')
-
-
-def watch_label(watch, state):
-    if state['upgrade']:
-        return 'Upgrade available'
-    if state['review']:
-        return 'Check edition in Review'
-    if watch['decision'] in ('recommend', 'review'):
-        return 'No action needed'
-    return watch['label']
-
-
 def create_portal(path, search=None, edition=None, *, configure=None):
     validate_link(search, '{query}')
     validate_link(edition, '{id}')
     if not Path(path).is_file():
         raise ValueError('Provide a detached v2 database copy')
     with EvidenceStore(path) as store:
-        Watchlist(store).refresh()
+        initialize_history(store)
         initialize_choices(store)
     app = Flask(__name__, static_folder=None, template_folder="offline-ui")
     app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost']
     token = secrets.token_hex(32)
-    app.jinja_env.globals.update(tidal_request_url=tidal_request_url, labels=LABELS, status_help=STATUS_HELP, reasons=REASONS, csrf=token, quality=quality,
+    app.jinja_env.globals.update(album_year=album_year, tidal_request_url=tidal_request_url, labels=LABELS, status_help=STATUS_HELP, reasons=REASONS, csrf=token, quality=quality,
                                   search=bool(search), edition=bool(edition), version=VERSION)
     display_zone = ZoneInfo('America/New_York')
     app.jinja_env.filters['local_time'] = lambda ms: (
@@ -260,9 +248,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         if request.method == 'POST' and request.form.get('csrf') != g.csrf:
             abort(403)
         g.store = EvidenceStore(path)
-        g.watch = Watchlist(g.store)
         g.theme = request.cookies.get('theme', 'system')
-        g.now = g.watch.clock()
+        g.now = time.time_ns() // 1000000
 
     @app.teardown_request
     def close(error):
@@ -350,7 +337,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         return ('pending' if row['status'] in ('incomplete', 'edition') else row['status'],)
 
     @app.get('/')
-    @app.get('/<any(library,watchlist,settings,review):view>')
+    @app.get('/<any(library,settings,review):view>')
     def home(view='upgrades'):
         page = request.args.get('page', 1, type=int)
         if not 1 <= page <= 1000000:
@@ -363,27 +350,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         available = set()
         g.previews = {(aid, country): stage for aid, country, stage in g.store._db.execute(
             'SELECT album_id,territory,state FROM manual_previews')}
-        if view == 'watchlist':
-            loader = g.watch.missing_page if status == 'missing' else g.watch.page
-            total = g.watch.list_count(missing=status == 'missing')
-            rows = loader(offset=offset, limit=PAGE_SIZE)
-            for row in rows:
-                row['library'] = g.store.inspect(row['snapshot_id'])['library']
-                stage = g.previews.get((row['album_id'], row['territory']))
-                if stage in ('queued', 'ready'):
-                    row.update(label=preview_label(stage), next_check_at=None)
-                    continue
-                if row.get('status') == 'error':
-                    continue
-                if row['decision'] == 'not_found':
-                    row['label'] = watch_result(row, {'status': 'not_found'})
-                elif row['decision'] in ('incomplete', 'unknown', 'unavailable'):
-                    data = g.store.inspect(row['snapshot_id'])
-                    library_status(data['decision'], data['library'])
-                    row['label'] = watch_result(row, data['decision'])
-                elif row['decision'] in ('recommend', 'review', 'no_upgrade'):
-                    row['label'] = watch_label(row, choices(g.store, g.store.inspect(row['snapshot_id'])))
-        elif view in ('upgrades', 'review'):
+        if view in ('upgrades', 'review'):
             panel = 'manual' if view == 'review' and status == 'manual' else view
             rows, counts = action_rows(panel, offset)
             total = counts['confirm' if panel == 'review' else panel]
@@ -450,7 +417,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                             tidarr_limit=cfg.tidarr_limit)
         return render_template('offline.html', view=view, rows=rows, pages=pages, sync=sync,
                                filters={k: v for k, v in FILTERS.items() if k in available},
-                               coverage=coverage, watching=g.watch.list_count(), counts=counts, q=q, status=status, page=page)
+                               coverage=coverage, counts=counts, q=q, status=status, page=page)
 
     @app.route('/review/missing', methods=['GET', 'POST'])
     def matching():
@@ -503,9 +470,10 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             abort(404)
         key = data['library']['id'], data['territory']
         state = choices(g.store, data)
-        watch = g.watch.get(*key)
-        if watch and watch['status'] != 'error':
-            watch['label'] = watch_label(watch, state)
+        requests = g.store._db.execute('''SELECT at FROM watch_events
+            WHERE album_id=? AND territory=? AND event='requested'
+            UNION SELECT requested_at FROM watches WHERE album_id=? AND territory=? AND requested_at IS NOT NULL
+            ORDER BY 1 DESC''', key + key).fetchall()
         review = state['review']
         best = state['upgrade'] or review or best_result(data)
         cfg = app.config.get('SYNC_CONFIG')
@@ -513,12 +481,8 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         library_status(data['decision'], data['library'])
         explain_catalog(data['decision'], data)
         follow_up([data['decision']], cfg, detail=True)
-        if watch and watch['status'] != 'error' and data['decision']['status'] in ('pending','incomplete','edition','coverage','unknown','unavailable','not_found'):
-            watch['label'] = watch_result(watch, data['decision'])
         followup = g.store._db.execute('SELECT 1 FROM manual_followups WHERE review_id=?', (sid,)).fetchone()
         preview = manual_preview(g.store._db, key)
-        if preview and watch and preview['state'] in ('queued', 'ready'):
-            watch.update(label=preview_label(preview['state']), next_check_at=None)
         if preview and preview['album']:
             album = preview['album']
             result = compare(data['library'], album)
@@ -544,7 +508,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                                and 'lidarr_album' in app.view_functions and data['library'].get('available') is not False else None,
                                search_link=handoff(data['library'], None),
                                link=handoff(data['library'], best and best['tidal_id']),
-                               watch=watch, history=g.watch.history(*key))
+                               request_dates=[at for at, in requests])
 
     @app.post('/manual/<sid>')
     def manual(sid):
@@ -558,8 +522,6 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             return redirect(url_for('detail', sid=sid, changed=1), 303)
         except ValueError:
             return redirect(url_for('detail', sid=sid, invalid=1), 303)
-        if action in ('confirmed', 'use', 'absent', 'automatic'):
-            g.watch.refresh()
         return redirect(url_for('detail', sid=current, manual=action), 303)
 
     @app.post('/choice/<sid>/<action>')
@@ -593,25 +555,6 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         response = redirect('/settings', 303)
         response.set_cookie('theme', value, samesite='Strict', max_age=31536000)
         return response
-
-    @app.post('/watch/<sid>/<action>')
-    def change(sid, action):
-        actions = {'watch': g.watch.watch, 'stop': g.watch.unwatch,
-                   'confirm': g.watch.confirm, 'read': g.watch.acknowledge}
-        if action not in actions:
-            abort(404)
-        if action == 'confirm' and request.form.get('submitted') != 'yes':
-            abort(400)
-        try:
-            if action != 'read' and latest_id(g.store, sid) != sid:
-                return redirect(url_for('detail', sid=sid, changed=1), 303)
-            data = g.store.inspect(sid)
-            actions[action](data['library']['id'], data['territory'])
-        except KeyError:
-            abort(404)
-        except ValueError:
-            abort(409)
-        return redirect(url_for('detail', sid=sid, stopped=1 if action == 'stop' else None), 303)
 
     return app
 

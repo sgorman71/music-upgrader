@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from music_upgrader.adapters import LidarrClient, TidarrCatalogClient
 from music_upgrader.offline_store import EvidenceStore
-from music_upgrader.offline_watch import set_discovery_settings, set_watch_settings
+from music_upgrader.offline_watch import Watchlist, set_discovery_settings, set_watch_settings
 from music_upgrader.v2_sync import DAY, HOUR, Scheduler, SyncConfig, progress, set_paused, status
 
 
@@ -324,22 +324,23 @@ class SyncTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.latest()['decision']['status'], 'incomplete')
 
-    def test_shared_watch_and_inventory_refresh(self):
+    def test_retire_watch_keeps_request_and_routine_deadline(self):
         self.provider['/proxy/tidal/v2/search'] = {'albums': dict(totalNumberOfItems=0, items=[])}
         self.start()
-        self.assertEqual(self.latest()['decision']['status'], 'not_found')
-        self.scheduler.watch.watch(1, 'US')
-        self.scheduler.watch.confirm(1, 'US')
-        self.provider = fixtures()
+        archive = Watchlist(self.store, clock=lambda: self.now)
+        archive.confirm(1, 'US')
+        due = self.store._db.execute('SELECT due FROM sync_queue').fetchone()[0]
+        self.restart()
+        self.restart()
+        row = archive.get(1, 'US')
+        self.assertFalse(row['active'])
+        self.assertIsNone(row['next_check_at'])
+        self.assertIsNotNone(row['requested_at'])
+        self.assertEqual(self.store._db.execute('SELECT due FROM sync_queue').fetchone()[0], due)
         self.now += 7 * DAY
         self.scheduler.tick()
-        self.scheduler.tick()
         self.assertEqual(self.scheduler.tick(), 'idle')
-        self.assertEqual(len(self.scheduler.watch.notifications()), 1)
-        self.assertEqual(status(self.store)['tidarr_used'], 4)
-        self.restart()
-        self.assertEqual(self.scheduler.tick(), 'idle')
-        self.assertEqual(len(self.scheduler.watch.notifications()), 1)
+        self.assertEqual(status(self.store)['tidarr_used'], 1)
 
     def test_cooldown_survives_restart_and_failure_counts(self):
         path = '/proxy/tidal/v2/search'
@@ -361,9 +362,9 @@ class SyncTests(unittest.TestCase):
                                        tracks=[dict(title='Song', file_id=5)],
                                        files=[dict(id=5, codec='FLAC', bits=16, sample_rate_hz=44100)]),
                                   [], territory='US', search_complete=True)
-        watch = self.scheduler.watch.watch(1, 'US')
+        watch = Watchlist(self.store, clock=lambda: self.now).watch(1, 'US')
         self.assertEqual(self.start(), 'idle')
-        self.assertEqual(self.scheduler.watch.get(1, 'US')['next_check_at'], watch['next_check_at'])
+        self.assertEqual(Watchlist(self.store, clock=lambda: self.now).get(1, 'US')['next_check_at'], watch['next_check_at'])
         self.now = watch['next_check_at']
         self.store._db.execute('INSERT INTO catalog_suppressions VALUES(1,?,?,?)',
                                ('US', prior['snapshot_id'], self.now + 10000))
@@ -405,7 +406,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(status(self.store)['prepared'], 0)
 
     def test_catalog_cooldown_does_not_block_quality_ceiling(self):
-        self.scheduler.watch.defer(self.now + DAY)
+        Watchlist(self.store, clock=lambda: self.now).defer(self.now + DAY)
         self.provider = fixtures(24)
         self.assertEqual(self.start(), 'running')
         self.assertEqual(self.latest()['decision']['status'], 'ceiling')
@@ -471,30 +472,15 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.start(), 'running')
         self.assertEqual(self.latest()['decision']['status'], 'recommend')
 
-    def test_disabled_watch_deadline_does_not_trigger_catalog_traffic(self):
-        self.seed()
-        self.scheduler.watch.watch(1, 'US')
-        self.store._db.execute('UPDATE watches SET next_check_at=1')
-        set_watch_settings(self.store, enabled=False, hours=24)
-        self.restart()
-        self.assertFalse(self.scheduler.watch.enabled)
-        self.assertEqual(self.start(), 'idle')
-        self.assertEqual(self.scheduler.watch.due(), [])
-        self.assertIsNone(self.scheduler.watch.failed(1, 'US')['next_check_at'])
-        self.assertEqual(len(self.calls), 1)
-
-    def test_watch_preference_survives_repeated_checks_and_discovery_delay(self):
+    def test_legacy_watch_cannot_bypass_discovery_delay(self):
         self.seed()
         set_watch_settings(self.store, enabled=True, hours=2, discovery_due=self.now + DAY)
+        Watchlist(self.store, clock=lambda: self.now).watch(1, 'US')
         self.restart()
-        self.assertEqual(self.scheduler.watch.interval, 2 * HOUR)
-        due = self.scheduler.watch.watch(1, 'US')['next_check_at']
-        self.assertEqual(due, self.now + 2 * HOUR)
         self.assertEqual(self.start(), 'idle')
-        self.now = due
-        self.provider['/proxy/tidal/v2/search'] = {'albums': dict(totalNumberOfItems=0, items=[])}
-        self.assertEqual(self.scheduler.tick(), 'running')
-        self.assertEqual(self.scheduler.watch.get(1, 'US')['next_check_at'], self.now + 2 * HOUR)
+        self.now += 2 * HOUR
+        self.assertEqual(self.scheduler.tick(), 'idle')
+        self.assertEqual(status(self.store)['tidarr_used'], 0)
 
     def test_retry_deadlines_only_block_their_album(self):
         self.store._db.execute('CREATE TABLE v1_deadlines(album_id,held,next_retry_at)')
@@ -670,7 +656,7 @@ class SyncTests(unittest.TestCase):
     def test_turns_and_age_survive_restart(self):
         for aid in (1, 2, 3, 4):
             self.seed(aid)
-        self.scheduler.watch.watch(3, 'US')
+        Watchlist(self.store, clock=lambda: self.now).watch(3, 'US')
         self.provider['/api/v1/album'] = [dict(self.provider['/api/v1/album/1'], id=i) for i in range(1, 5)]
         set_paused(self.store, False)
         self.scheduler.tick()
@@ -681,7 +667,7 @@ class SyncTests(unittest.TestCase):
         db.execute("UPDATE sync_jobs SET snapshot='previous' WHERE album_id=4")
         self.assertEqual([self.scheduler._next()[0] for _ in range(2)], [2, 2])
         self.restart()
-        self.assertEqual([self.scheduler._next()[0] for _ in range(4)], [3, 4, 2, 1])
+        self.assertEqual([self.scheduler._next()[0] for _ in range(4)], [4, 2, 1, 4])
 
     def test_legacy_incomplete_starts_without_waiting_a_month(self):
         db = self.store._db
@@ -736,7 +722,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.scheduler._catalog_block(manual=True), 'batch_wait')
         self.scheduler.policy['requests_per_batch'] = None
         db.execute('UPDATE sync_batch SET until_ms=0')
-        self.scheduler.watch.defer(self.now + 1000)
+        Watchlist(self.store, clock=lambda: self.now).defer(self.now + 1000)
         self.assertEqual(self.scheduler._catalog_block(manual=True), 'cooldown')
         self.now += 1000
         self.scheduler.tick()

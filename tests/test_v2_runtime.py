@@ -173,16 +173,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn('<a href="/settings">Settings</a>', settings)
         page = first.get('/album/' + sid).text
         token = re.search('name="csrf" value="([^"]+)"', page)[1]
-        path = '/watch/' + sid + '/stop'
+        path = '/settings'
         second = browser()
         for data in ({}, {'csrf': 'expired'}, {'csrf': token}):
             response = second.post(path, data=data)
             self.assertEqual(response.status_code, 403)
             self.assertIn('No changes were made', response.text)
-        self.assertIn('Stop watching', second.get('/album/' + sid).text)
+        self.assertNotIn('Stop watching', second.get('/album/' + sid).text)
         second.set_cookie('upgrader_v2', first.get_cookie('upgrader_v2').value)
-        result = second.post(path, data={'csrf': token}, follow_redirects=True)
-        self.assertIn('Stopped watching.', result.text)
+        result = second.post(path, data={'csrf': token, 'theme': 'dark'}, follow_redirects=True)
+        self.assertEqual(result.status_code, 200)
         self.assertNotIn('Stop watching', result.text)
 
     def client(self):
@@ -247,10 +247,10 @@ class RuntimeTests(unittest.TestCase):
         from music_upgrader.offline_watch import set_watch_settings
         client = self.client()
         self.login(client)
-        for enabled, hours, display in ((True, 24, '24 hours'), (False, 12, 'Off')):
+        for enabled, hours in ((True, 24), (False, 12)):
             with EvidenceStore(self.database) as store:
                 set_watch_settings(store, enabled=enabled, hours=hours)
-            self.assertIn('Watch interval · ' + display, client.get('/settings').text)
+            self.assertNotIn('Watch interval', client.get('/settings').text)
 
     def test_library_reads_during_inventory_cache_spill(self):
         client = self.client()
@@ -262,7 +262,7 @@ class RuntimeTests(unittest.TestCase):
             try:
                 writer._db.execute("INSERT INTO albums VALUES ('test', zeroblob(500000))")
                 self.assertEqual(client.get('/library').status_code, 200)
-                self.assertEqual(client.get('/watchlist').status_code, 200)
+                self.assertEqual(client.get('/watchlist').status_code, 404)
             finally:
                 writer._db.rollback()
 

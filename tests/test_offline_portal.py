@@ -27,10 +27,10 @@ class PortalTests(unittest.TestCase):
         return self.store.ingest(dict(library(), **fields), items, territory='US',
                                  search_complete=complete)['snapshot_id']
 
-    def searched(self, aid, title, *, complete=True, observed=100):
+    def searched(self, aid, title, *, complete=True, observed=100, **fields):
         from music_upgrader.v2_sync import initialize_sync
         initialize_sync(self.store)
-        sid = self.store.ingest(dict(library(), id=aid, title=title), [], territory='US',
+        sid = self.store.ingest(dict(library(), id=aid, title=title, **fields), [], territory='US',
                                 search_complete=complete, observed_at=observed, search_pages=1)['snapshot_id']
         db = self.store._db
         db.execute("INSERT OR IGNORE INTO sync_queue VALUES (?,'US','abc',1)", (aid,))
@@ -129,8 +129,6 @@ class PortalTests(unittest.TestCase):
     def test_matching_pass_excludes_history_and_advances_once(self):
         self.save(id=9, title='Imported')
         self.searched(2, 'Partial', complete=False)
-        self.searched(3, 'Watched')
-        Watchlist(self.store).watch(3, 'US')
         one = self.searched(4, 'First album')
         two = self.searched(5, 'Second album')
         path = '/review/missing?agent=1'
@@ -173,14 +171,11 @@ class PortalTests(unittest.TestCase):
             form = {name: re.search('name="' + name + '" value="(.*?)"', html)[1]
                     for name in ('csrf', 'token')}
             return self.client.post('/manual/' + sid, data=dict(form, action=action, **kwargs))
-        missing = '/watchlist?status=missing'
         self.assertIn(sid, page('/library?status=not_found'))
-        self.assertIn(sid, page(missing))
         self.app.config['SYNC_CONFIG'] = SyncConfig('https://library.invalid', 'http://192.168.1.3:8484', 'fixture', enabled=False)
         submit('lookup', album='http://192.168.1.3:8484/album/110240424')
         self.app.config['SYNC_CONFIG'] = None
         self.assertNotIn(sid, page('/library?status=not_found'))
-        self.assertNotIn(sid, page(missing))
         self.assertIn(sid, page('/library?status=pending'))
         self.assertNotIn('Missing from Tidarr', page('/album/' + sid))
         db.execute("UPDATE manual_previews SET state='failed'")
@@ -188,31 +183,28 @@ class PortalTests(unittest.TestCase):
         self.assertIn(sid, page('/library?status=not_found'))
         submit('lookup', album='110240424')
         submit('cancel')
-        self.assertIn(sid, page(missing))
         self.assertNotIn(sid, page('/review?status=manual'))
 
-    def test_confirm_and_watch_are_separate(self):
-        sid = self.save()
-        path = '/watch/' + sid
+    def test_request_history_and_retired_watch_routes(self):
+        sid = self.searched(3, 'Watched')
+        archive = Watchlist(self.store)
+        archive.confirm(3, 'US')
         page = self.client.get('/album/' + sid).text
+        self.assertIn('Request on Tidal', page)
+        self.assertEqual(page.count('Request recorded'), 1)
+        self.assertNotIn('Watchlist', page)
+        self.assertIn('<h2>Watched</h2>', self.client.get('/review/missing').text)
+        self.assertEqual(self.client.get('/watchlist').status_code, 404)
         csrf = re.search('name="csrf" value="(.*?)"', page)[1]
-        self.assertEqual(self.client.post(path + '/watch').status_code, 403)
-        data = {'csrf': csrf}
-        self.assertEqual(self.client.post(path + '/watch', data=data).status_code, 303)
-        watches = Watchlist(self.store)
-        self.assertIsNone(watches.get(1, 'US')['requested_at'])
-        self.assertEqual(self.client.post(path + '/confirm', data=data).status_code, 400)
-        data['submitted'] = 'yes'
-        self.assertEqual(self.client.post(path + '/confirm', data=data).status_code, 303)
-        self.assertIsNotNone(watches.get(1, 'US')['requested_at'])
-        self.assertIn('Waiting', self.client.get('/watchlist').text)
-        self.save([candidate(4, catalog_quality='LOSSLESS')], observed_at=3000)
-        watches.refresh()
-        page = self.client.get('/watchlist').text
-        self.assertNotIn('Newly available', page)
-        self.assertIn('Matched · Hi-Res unverified', page)
-        self.assertEqual(self.client.post(path + '/read', data=data).status_code, 303)
-        self.assertNotIn('Newly available', self.client.get('/watchlist').text)
+        for action in ('watch', 'confirm', 'stop', 'read'):
+            self.assertEqual(self.client.post('/watch/' + sid + '/' + action, data=dict(csrf=csrf)).status_code, 404)
+
+    def test_matching_year_only_in_heading(self):
+        self.searched(4, 'Apollo', release_date='2006-02-21')
+        page = self.client.get('/review/missing').text
+        self.assertIn('<h2>Apollo (2006)</h2>', page)
+        self.assertIn('name%3F=Apollo&amp;', page)
+        self.assertNotIn('Apollo+%282006%29', page)
 
     def test_excluded_metadata_keeps_match_visible_without_claiming_absence(self):
         unrelated = dict(id=8, artist='XYZ', title=None)
@@ -431,7 +423,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(page.count('role="tooltip"'), 15)
         self.assertIn('page=3&amp;q=album&amp;status=not_found', page)
         self.assertIn('max="3" value="2"', page)
-        self.assertIn('of 3', self.client.get('/watchlist?status=missing').text)
+        self.assertIn('of 3', page)
         self.assertNotIn('<a href="/settings">Settings</a>', self.client.get('/').text)
         self.assertEqual(self.client.get('/library?page=99').status_code, 303)
         self.assertEqual(self.client.get('/library?page=3').text.count('<article>'), 2)
