@@ -21,20 +21,22 @@ STATUS_HELP = {
     'review': 'Tidarr lists a possible improvement on the right. Check the track match before choosing this edition.',
     'no_upgrade': 'The album matches, but the catalog shows no quality improvement over your files.',
     'hires_unverified': 'The album matches in lossless quality. The saved catalog data cannot confirm Hi-Res availability.',
-    'incomplete': 'The saved Tidarr search is incomplete. A match may still exist.',
+    'incomplete': 'The saved Tidarr search is incomplete. No action needed.',
     'edition': 'A Tidarr edition is missing details needed for comparison.',
     'not_found': 'No matching edition was identified in the completed Tidarr search. Watching is optional.',
     'ceiling': 'You already have 24-bit FLAC. Upgrader skips further searches for this album.',
     'unknown': 'File quality information is incomplete.',
     'coverage': 'The saved tracks and files cannot be paired one to one.',
-    'pending': 'Library quality is confirmed. The catalog comparison is pending.',
+    'pending': 'Library quality is confirmed. The catalog comparison is pending. No action needed.',
     'unavailable': 'This record is no longer in the Lidarr inventory of albums with files. The quality shown is historical.',
     'error': 'The service could not finish checking this album.',
 }
-LABELS = dict(saved='No action needed', recommend='Potential upgrade', no_upgrade='Matched · no upgrade indicated',
-              review='Needs review', incomplete='Tidarr search incomplete',
-              edition='Tidarr edition details incomplete', not_found='No matching edition found in Tidarr', ceiling='24-bit FLAC', unknown='Check Lidarr quality',
-              coverage='Lidarr track coverage incomplete', pending='Awaiting Tidarr check',
+FILTERS = dict(recommend='Potential Upgrade', no_upgrade='Matched – No Available Upgrade',
+               review='Review Required', pending='Comparison Pending',
+               edition='Tidarr Details Incomplete', not_found='Missing from Tidarr',
+               ceiling='Max Quality Obtained', coverage='Lidarr Track Coverage Incomplete',
+               unknown='Lidarr Quality Unknown')
+LABELS = dict(FILTERS, incomplete=FILTERS['pending'], saved='No action needed',
               unavailable='Removed from Lidarr inventory', error='Service error')
 REASONS = dict(unavailable=STATUS_HELP['unavailable'], pending=STATUS_HELP['pending'], hires_unverified='This saved lossless label lacks Hi-Res tags. Recheck catalog quality.',
                quality_unknown='Catalog or file quality is uncertain.',
@@ -101,7 +103,7 @@ def explain_catalog(row, data):
     if row['status'] == 'incomplete':
         total, saved = data.get('search_total'), row['candidate_count']
         if total is not None and saved < total:
-            row['explanation'] = f'Only {saved} of {total} reported Tidarr results were saved. A match may still exist.'
+            row['explanation'] = f'Only {saved} of {total} reported Tidarr results were saved. No action needed.'
         else:
             row['explanation'] = STATUS_HELP['incomplete']
     elif row['status'] == 'edition':
@@ -284,6 +286,25 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 counts[key] += 1
         return rows, counts
 
+    # Cache only filter membership for immutable snapshots, never album payloads.
+    # Owner decisions and expiring holds are always evaluated live.
+    memberships = {}
+
+    def library_filters(sid, row, metadata):
+        if row['status'] in ('unknown', 'incomplete'):
+            library_status(row, json.loads(metadata))
+        if row['status'] in ('recommend', 'review', 'no_upgrade'):
+            state = choices(g.store, g.store.inspect(sid), now=g.now)
+            row['kept'] = state['kept']
+            offers = {key: state[kind] for key, kind in [('recommend', 'upgrade'), ('review', 'review')]
+                      if state[kind]}
+            if offers:
+                row['offers'] = offers
+                return tuple(offers)
+            if row['status'] != 'no_upgrade':
+                row['status'] = 'saved'
+        return ('pending' if row['status'] == 'incomplete' else row['status'],)
+
     @app.get('/')
     @app.get('/<any(library,watchlist,settings,review):view>')
     def home(view='upgrades'):
@@ -295,6 +316,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         q = request.args.get('q', '').strip()[:250]
         status = request.args.get('status', '')
         rows, counts = [], {}
+        available = set()
         if view == 'watchlist':
             loader = g.watch.missing_page if status == 'missing' else g.watch.page
             total = g.watch.list_count(missing=status == 'missing')
@@ -314,7 +336,12 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             rows, counts = action_rows(view, offset)
             total = counts[view]
         elif view == 'library':
+            if status == 'incomplete':  # Previously bookmarked search results.
+                status = 'pending'
             db = g.store._db
+            mutable = set(db.execute('SELECT DISTINCT album_id,territory FROM owner_choices'))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog_suppressions'").fetchone():
+                mutable.update(db.execute('SELECT album_id,territory FROM catalog_suppressions'))
             db.create_function('fold', 1, lambda s: (s or '').casefold())
             query = f"""SELECT s.id,a.metadata,d.outcome FROM ({LATEST_SQL}) s
                 JOIN albums a ON a.digest=s.library JOIN decisions d ON d.snapshot_id=s.id
@@ -324,26 +351,30 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 ORDER BY json_extract(a.metadata,'$.artist') COLLATE NOCASE,s.id"""
             for sid, metadata, outcome in db.execute(query, (VERSION, q, q.casefold())):
                 row = json.loads(outcome)
-                if not status and not offset <= total < offset + PAGE_SIZE:
-                    total += 1
-                    continue
-                if row['status'] in ('unknown', 'incomplete'):
-                    library_status(row, json.loads(metadata))
-                if row['status'] in ('recommend', 'review', 'no_upgrade'):
-                    state = choices(g.store, g.store.inspect(sid))
-                    row['kept'] = state['kept']
-                    best = state['review'] if status == 'review' else state['upgrade'] or state['review']
-                    if best:
-                        row.update(best=best, status='recommend' if best == state['upgrade'] else 'review',
-                                   link=handoff(json.loads(metadata), best['tidal_id']))
-                    elif row['status'] in ('review','recommend'):
-                        row['status'] = 'saved'
-                if status and status != row['status']:
+                cacheable = (row['album_id'], row['territory']) not in mutable
+                keys = memberships.get(sid) if cacheable else None
+                cached = keys is not None
+                if not cached:
+                    keys = library_filters(sid, row, metadata)
+                    if cacheable:
+                        if len(memberships) >= 8192:
+                            memberships.clear()
+                        memberships[sid] = keys
+                available.update(keys)
+                if status and status not in keys:
                     continue
                 if offset <= total < offset + PAGE_SIZE:
+                    if cached:
+                        library_filters(sid, row, metadata)
+                    album = json.loads(metadata)
+                    offers = row.pop('offers', None)
+                    if offers:
+                        key = status or keys[0]
+                        best = offers[key]
+                        row.update(best=best, status=key, link=handoff(album, best['tidal_id']))
                     if row['status'] in ('incomplete', 'edition', 'not_found'):
                         explain_catalog(row, g.store.inspect(sid))
-                    rows.append(dict(row, library=json.loads(metadata)))
+                    rows.append(dict(row, library=album))
                 total += 1
         pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
         if page > pages:
@@ -359,6 +390,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 sync = dict(sync_status(g.store, cfg),
                             tidarr_limit=cfg.tidarr_limit)
         return render_template('offline.html', view=view, rows=rows, pages=pages, sync=sync,
+                               filters={k: v for k, v in FILTERS.items() if k in available},
                                coverage=coverage, watching=g.watch.list_count(), counts=counts, q=q, status=status, page=page)
 
     @app.get('/album/<sid>')

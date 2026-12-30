@@ -54,8 +54,8 @@ class PortalTests(unittest.TestCase):
         unrelated = dict(id=8, artist='XYZ', title=None)
         known = candidate(9, catalog_quality='LOSSLESS')
         for items, label in [([unrelated, known], 'Matched · Hi-Res unverified'),
-                             ([unrelated], 'Tidarr edition details incomplete'),
-                             ([unrelated, candidate(9)], 'Tidarr edition details incomplete')]:
+                             ([unrelated], 'Tidarr Details Incomplete'),
+                             ([unrelated, candidate(9)], 'Tidarr Details Incomplete')]:
             with self.subTest(label=label):
                 sid = self.save(items)
                 data = self.store.inspect(sid)
@@ -78,7 +78,7 @@ class PortalTests(unittest.TestCase):
         self.assertFalse(self.store.inspect(sid)['decision']['evidence_complete'])
         sid = self.save([dict(summary, catalog_quality='HI_RES_LOSSLESS'), known])
         page = self.client.get('/album/' + sid).text
-        self.assertIn('Tidarr edition details incomplete', page)
+        self.assertIn('Tidarr Details Incomplete', page)
         self.assertNotIn('rule them out as upgrades', page)
 
     def test_tag_aware_result_and_legacy_warning_in_library_and_detail(self):
@@ -110,8 +110,8 @@ class PortalTests(unittest.TestCase):
     def test_imported_keep_preserves_catalog_explanation(self):
         db = self.store._db
         db.execute('CREATE TABLE v1_backlog(snapshot_id TEXT, decision TEXT, disposition TEXT)')
-        for sid, label in [(self.save(id=2), 'No matching edition found in Tidarr'),
-                           (self.save([candidate(5, tracks=[])], id=3), 'Tidarr edition details incomplete')]:
+        for sid, label in [(self.save(id=2), 'Missing from Tidarr'),
+                           (self.save([candidate(5, tracks=[])], id=3), 'Tidarr Details Incomplete')]:
             db.execute("INSERT INTO v1_backlog VALUES (?, 'keep_current', 'retained')", (sid,))
             page = self.client.get('/album/' + sid).text
             self.assertIn('Kept current files', page)
@@ -143,7 +143,7 @@ class PortalTests(unittest.TestCase):
     def test_incomplete_history_theme_and_boundaries(self):
         sid = self.save(complete=False, title='<script>long</script>' * 10)
         page = self.client.get('/album/' + sid).text
-        self.assertIn('Tidarr search incomplete', page)
+        self.assertIn('Comparison Pending', page)
         self.assertNotIn('Record request', page)
         self.assertNotIn('<script>', page)
         csrf = re.search('name="csrf" value="(.*?)"', page)[1]
@@ -165,7 +165,7 @@ class PortalTests(unittest.TestCase):
         self.assertIn('sample rate', self.client.get('/album/' + sid).text)
         self.assertIn('Missing rate', self.client.get('/library?status=unknown').text)
         sid = self.save(id=3, complete=None, title='Ready')
-        self.assertIn('Awaiting Tidarr check', self.client.get('/album/' + sid).text)
+        self.assertIn('Comparison Pending', self.client.get('/album/' + sid).text)
         self.assertIn('Ready', self.client.get('/library?status=pending').text)
 
     def test_obsolete_snapshot_hidden_before_pagination_but_preserved(self):
@@ -214,6 +214,50 @@ class PortalTests(unittest.TestCase):
             with self.subTest(instant=instant):
                 ms = int(datetime.fromisoformat(instant).timestamp() * 1000)
                 self.assertEqual(display(ms), expected)
+
+    def test_filter_choices_span_pages_and_follow_search(self):
+        def options(query=''):
+            page = self.client.get('/library' + query).text
+            return re.findall(r'<option value="([^"]*)"', page)
+        self.assertEqual(options(), [''])
+        for i in range(16):
+            self.save(id=i+1, artist='Alpha')
+        self.save(id=17, artist='Zulu', files=library(24)['files'])
+        self.assertEqual(options(), ['', 'not_found', 'ceiling'])
+        self.assertEqual(options('?status=ceiling'), ['', 'not_found', 'ceiling'])
+        self.assertEqual(options('?q=Alpha'), ['', 'not_found'])
+        self.assertEqual(options('?q=nonexistent'), [''])
+        self.save(id=18, files=[dict(id=5, codec='FLAC', bits=16)])
+        self.assertIn('unknown', options())
+        self.save(id=18, observed_at=9999)
+        self.assertNotIn('unknown', options())
+
+    def test_pending_combines_first_and_partial_searches(self):
+        self.save(id=1, complete=None)
+        self.save(id=2, complete=False)
+        self.save(id=3)
+        for key in ('pending', 'incomplete'):
+            page = self.client.get('/library?status=' + key).text
+            self.assertEqual(page.count('<article>'), 2)
+            self.assertEqual(page.count('value="pending"'), 1)
+            self.assertNotIn('value="incomplete"', page)
+            self.assertIn('The saved Tidarr search is incomplete', page)
+            self.assertIn('The catalog comparison is pending', page)
+
+    def test_cached_filters_follow_choices_and_dual_offers(self):
+        from music_upgrader.offline_choices import choices, choose
+        sid = self.save([candidate(1, catalog_quality='LOSSLESS'), candidate(40, title='Record (Live)')],
+                        files=[dict(id=5, codec='AAC')])
+        for key in ('recommend', 'review'):
+            page = self.client.get('/library?status=' + key).text
+            self.assertIn('value="review"', page)
+            self.assertIn('value="recommend"', page)
+            self.assertIn(sid, page)
+        state = choices(self.store, self.store.inspect(sid))
+        choose(self.store, sid, 'accept', 40, state['revision'])
+        page = self.client.get('/library').text
+        self.assertNotIn('value="review"', page)
+        self.assertIn('value="recommend"', page)
 
     def test_pagination_and_filter(self):
         for i in range(32):

@@ -113,7 +113,7 @@
 {% if state.upgrade or state.review %}
 {% for option in [state.upgrade,state.review] if option %}
 {% set kind='review' if option==state.review else 'recommend' %}
-<h2>{{ 'Check this edition' if kind=='review' else 'Potential upgrade' }} · {{ quality(lib) }} → {{ tier(option) }}</h2>
+<h2>{{ labels[kind] }} · {{ quality(lib) }} → {{ tier(option) }}</h2>
 {{ match(option, link if kind=='recommend' else none, kind) }}
 {{ compare(lib,option,kind=='review') }}
 {{ controls(d.snapshot_id,state.revision,option,kind) }}
@@ -181,16 +181,16 @@
 {% else %}
 {% if view=='library' %}
 <form class="filter"><input aria-label="Artist or album" placeholder="Artist or album" name="q" value="{{ q }}">
-<select name="status" aria-label="Discovery status"><option value="">All outcomes</option>
-{% for code,label in labels.items() if code not in ('error','saved','unavailable') %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<select name="status" aria-label="Discovery status"><option value="">All Outcomes</option>
+{% for code,label in filters.items() %}<option value="{{ code }}" {% if status==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <button>Filter</button></form>
 {% elif view=='watchlist' %}
 <nav class="tabs" aria-label="Watchlist sections"><a href="/watchlist" {% if status!='missing' %}aria-current="page"{% endif %}>Watching &amp; requested</a>
-<a href="/watchlist?status=missing" {% if status=='missing' %}aria-current="page"{% endif %}>No match in Tidarr</a></nav>
+<a href="/watchlist?status=missing" {% if status=='missing' %}aria-current="page"{% endif %}>Missing from Tidarr</a></nav>
 <p>{{ 'Open an album to request it. Requests are optional.' if status=='missing' else 'Availability changes stay here. Better editions appear in Upgrades.' }}</p>
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }} <a href="/settings">Discovery settings</a></p>{% endif %}
 {% else %}
-<div class="metrics"><a href="/"><strong>{{ counts.upgrades }}</strong> Potential upgrade{{ 's' if counts.upgrades!=1 }}</a>
+<div class="metrics"><a href="/"><strong>{{ counts.upgrades }}</strong> Potential Upgrade{{ 's' if counts.upgrades!=1 }}</a>
 <a href="/review"><strong>{{ counts.review }}</strong> To review</a>
 <a href="/watchlist"><strong>{{ watching }}</strong> Watching</a></div>
 {% if view=='upgrades' %}{{ discovery() }}
@@ -225,6 +225,7 @@
 {% elif coverage.blocker %}<a href="/settings">Check discovery status →</a>{% endif %}{% endif %}
 {% elif view=='review' %}<h2>Nothing needs your judgment</h2><p>Incomplete Tidarr searches stay in Library until there is enough evidence.</p>
 {% elif view=='watchlist' %}No albums in this group. <a href="/library">Browse library</a>
+{% elif status and status in labels %}No albums match “{{ labels[status] }}” for this search. <a href="/library?q={{ q|urlencode }}">Show all outcomes</a>
 {% else %}No albums on this page. <a href="/library">Clear filters</a>{% endif %}</article>{% endfor %}
 {% if pages > 1 %}
 <nav class="pages" aria-label="Pages">
