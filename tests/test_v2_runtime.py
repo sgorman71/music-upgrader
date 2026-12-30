@@ -66,7 +66,7 @@ class RuntimeTests(unittest.TestCase):
         page = verify()
         self.assertIn('Upgrade verified', page)
         self.assertIn('All 2 tracks verified', page)
-        self.assertIn('16-bit FLAC → 24-bit FLAC', page)
+        self.assertIn('16-bit FLAC · 44.1 kHz → 24-bit FLAC · 44.1 kHz', page)
         self.assertNotIn('Verify Upgrade', client.get('/').text)
         self.assertEqual(db.execute('SELECT due FROM sync_queue').fetchone()[0], WAIT_FOR_CHANGE)
         verify()
@@ -77,10 +77,37 @@ class RuntimeTests(unittest.TestCase):
     def test_verify_lossy_to_cd_reschedules(self):
         from music_upgrader.v2_sync import DAY
         client, db, api, verify = self.verification(lossy=True)
-        self.assertIn('MP3 → 16-bit FLAC', verify())
+        self.assertIn('MP3 · 44.1 kHz → 16-bit FLAC · 44.1 kHz', verify())
         delay, = db.execute('SELECT due-verified_at FROM sync_queue,upgrade_verifications').fetchone()
         self.assertIn(delay, range(30 * DAY, 61 * DAY, DAY))
         self.assertNotIn('Verify Upgrade', client.get('/').text)
+
+    def test_verify_higher_rate_and_retire_saved_offer(self):
+        from music_upgrader.v2_sync import DAY
+        client, db, api, verify = self.verification()
+        media = api.track_files.return_value[0]['mediaInfo']
+        media.update(audioBits='16bit', audioSampleRate='32kHz')
+        self.assertIn('does not show a higher quality', verify())
+        media['audioSampleRate'] = '192kHz'
+        page = verify()
+        self.assertIn('16-bit FLAC · 44.1 kHz → 16-bit FLAC · 192 kHz', page)
+        self.assertIn('192 kHz', client.get('/library').text)
+        self.assertNotIn('Verify Upgrade', client.get('/').text)
+        delay, = db.execute('SELECT due-verified_at FROM sync_queue,upgrade_verifications').fetchone()
+        self.assertIn(delay, range(30 * DAY, 61 * DAY, DAY))
+        self.assertEqual(db.execute('SELECT tidarr_used FROM sync_state').fetchone()[0], 0)
+
+    def test_rate_gain_requires_every_file_and_no_bit_depth_loss(self):
+        from music_upgrader.v2_sync import _higher_sample_rate
+        old = library()
+        replacement = library()
+        f = replacement['files'][0]
+        f['sample_rate_hz'] = 48000
+        self.assertTrue(_higher_sample_rate(old, replacement))
+        self.assertFalse(_higher_sample_rate(library(24), replacement))
+        for rate in [44100, 32000, None]:
+            replacement['files'] = [f, dict(f, sample_rate_hz=rate)]
+            self.assertFalse(_higher_sample_rate(old, replacement))
 
     def test_verify_preserves_offer_on_failure_or_partial_replacement(self):
         client, db, api, verify = self.verification()

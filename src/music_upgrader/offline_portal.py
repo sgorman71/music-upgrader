@@ -163,7 +163,10 @@ def quality(album):
     labels = set()
     for item in album.get('files') or []:
         bits = item.get('bits')
-        labels.add((f'{bits}-bit ' if bits else '') + (item.get('codec') or 'Unknown').upper())
+        label = (f'{bits}-bit ' if bits else '') + (item.get('codec') or 'Unknown').upper()
+        hz = item.get('sample_rate_hz')
+        rate = f'{hz / 1000:g} kHz' if type(hz) is int and hz > 0 else 'sample rate unknown'
+        labels.add(f'{label} · {rate}')
     return ' / '.join(sorted(labels)) or 'Check Lidarr'
 
 
@@ -351,6 +354,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             total = g.watch.list_count(missing=status == 'missing')
             rows = loader(offset=offset, limit=PAGE_SIZE)
             for row in rows:
+                row['library'] = g.store.inspect(row['snapshot_id'])['library']
                 stage = g.previews.get((row['album_id'], row['territory']))
                 if stage in ('queued', 'ready'):
                     row.update(label=preview_label(stage), next_check_at=None)

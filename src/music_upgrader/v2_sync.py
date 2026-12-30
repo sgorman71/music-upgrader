@@ -421,6 +421,20 @@ def _fingerprint(record):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+def _higher_sample_rate(previous, current):
+    """Compare whole editions without assuming their track orders are identical."""
+    old, new = previous['files'], current['files']
+    if not old or not new:
+        return False
+    depths = {f.get('bits') for f in old + new}
+    if (len(depths) != 1 or any((f.get('codec') or '').lower() != 'flac' for f in old + new)
+            or any(not f.get('sample_rate_hz') for f in old + new)):
+        return False
+    if min(f.get('channels') or 2 for f in new) < max(f.get('channels') or 2 for f in old):
+        return False
+    return min(f['sample_rate_hz'] for f in new) > max(f['sample_rate_hz'] for f in old)
+
+
 def verify_upgrade(store, config, sid, client):
     """Verify fresh Lidarr metadata only. Never touch the catalog or audio files."""
     db = store._db
@@ -459,9 +473,11 @@ def verify_upgrade(store, config, sid, client):
     if len(formats) != 1:
         return sid, 'mixed'
     ceiling = gate == 'ceiling'
-    if not ceiling and not (formats == {('flac', 16)} and
-                            any(f['codec'].lower() in LOSSY for f in old['files']) and
-                            all((f.get('bits') or 0) <= 16 or f['codec'].lower() in LOSSY for f in old['files'])):
+    rate_upgrade = not ceiling and _higher_sample_rate(old, lib)
+    lossless_upgrade = (formats == {('flac', 16)} and
+                        any(f['codec'].lower() in LOSSY for f in old['files']) and
+                        all((f.get('bits') or 0) <= 16 or f['codec'].lower() in LOSSY for f in old['files']))
+    if not (ceiling or rate_upgrade or lossless_upgrade):
         return sid, 'unchanged'
 
     now = time.time_ns() // 1000000
@@ -480,6 +496,9 @@ def verify_upgrade(store, config, sid, client):
                               observed_at=max(now, (data.get('observed_at') or 0) + 1), **meta)
         new = result['snapshot_id']
         schedule(db, key, due)
+        if rate_upgrade:
+            # The same generic Hi-Res tag cannot establish another improvement.
+            db.execute('INSERT OR REPLACE INTO review_deferrals VALUES (?,?)', (new, due))
         db.execute('UPDATE sync_jobs SET snapshot=?,lossy=0 WHERE album_id=? AND territory=?', (new, *key))
         db.execute('DELETE FROM manual_followups WHERE album_id=? AND territory=?', key)
         db.execute('INSERT INTO upgrade_verifications VALUES (?,?,?)', (new, sid, now))
