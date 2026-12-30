@@ -27,6 +27,52 @@ class PortalTests(unittest.TestCase):
         return self.store.ingest(dict(library(), **fields), items, territory='US',
                                  search_complete=complete)['snapshot_id']
 
+    def searched(self, aid, title, *, complete=True, observed=100):
+        from music_upgrader.v2_sync import initialize_sync
+        initialize_sync(self.store)
+        sid = self.store.ingest(dict(library(), id=aid, title=title), [], territory='US',
+                                search_complete=complete, observed_at=observed, search_pages=1)['snapshot_id']
+        db = self.store._db
+        db.execute("INSERT OR IGNORE INTO sync_queue VALUES (?,'US','abc',1)", (aid,))
+        db.execute("INSERT OR REPLACE INTO sync_jobs(album_id,territory,snapshot) VALUES (?,'US',?)", (aid,sid))
+        return sid
+
+    def test_matching_pass_excludes_history_and_advances_once(self):
+        self.save(id=9, title='Imported')
+        self.searched(2, 'Partial', complete=False)
+        self.searched(3, 'Watched')
+        Watchlist(self.store).watch(3, 'US')
+        one = self.searched(4, 'First album')
+        two = self.searched(5, 'Second album')
+        path = '/review/missing?agent=1'
+        page = self.client.get(path).text
+        self.assertIn('2 remaining', page)
+        self.assertIn('id="guide" open', page)
+        self.assertIn('First album', page)
+        self.assertNotIn('Second album', page)
+        csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        def post(sid, action, album=''):
+            return self.client.post(path, data=dict(sid=sid, csrf=csrf, cutoff=0, action=action, album=album),
+                                    follow_redirects=True).text
+        self.assertEqual(self.client.post(path).status_code, 403)
+        self.assertIn('First album', post(one, 'lookup', 'bad'))
+        self.assertIn('Second album', post(one, 'skip'))
+        self.assertIn('queue changed', post(one, 'absent'))
+        self.assertIn('End of pass', post(two, 'lookup', 'https://tidal.com/album/example/22'))
+        self.assertIn('1 remaining', self.client.get(path).text)
+        self.assertEqual(self.store._db.execute('SELECT tidal_id FROM manual_previews').fetchone(), (22,))
+
+    def test_no_match_survives_identical_check(self):
+        sid = self.searched(1, 'Same')
+        path = '/review/missing'
+        csrf = re.search('name="csrf" value="(.*?)"', self.client.get(path).text)[1]
+        self.client.post(path, data=dict(csrf=csrf, sid=sid, action='absent', cutoff=0))
+        self.assertIn('End of pass', self.client.get(path).text)
+        self.searched(1, 'Same', observed=2000000000000)
+        self.assertIn('End of pass', self.client.get(path).text)
+        self.searched(1, 'Changed', observed=2000000000001)
+        self.assertIn('1 remaining', self.client.get(path).text)
+
     def test_manual_preview_replaces_missing_until_cancel_or_failure(self):
         from music_upgrader.v2_sync import SyncConfig
         sid = self.save()
@@ -49,12 +95,12 @@ class PortalTests(unittest.TestCase):
         self.assertIn(sid, page('/library?status=pending'))
         self.assertNotIn('Missing from Tidarr', page('/album/' + sid))
         db.execute("UPDATE manual_previews SET state='failed'")
-        self.assertIn('Retry comparison', page('/review'))
+        self.assertIn('Retry comparison', page('/review?status=manual'))
         self.assertIn(sid, page('/library?status=not_found'))
         submit('lookup', album='110240424')
         submit('cancel')
         self.assertIn(sid, page(missing))
-        self.assertNotIn(sid, page('/review'))
+        self.assertNotIn(sid, page('/review?status=manual'))
 
     def test_confirm_and_watch_are_separate(self):
         sid = self.save()

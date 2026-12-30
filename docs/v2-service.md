@@ -20,7 +20,7 @@ Album lists show up to 15 results per page. Enter a page number and press Enter 
 
 Upgrades compares your files with catalog quality. Open the edition in Tidarr to download it, or keep your current copy to hide that offer. A click never confirms an import. After Lidarr reports a library change, discovery reevaluates file quality. Verified 24-bit FLAC albums skip catalog work.
 
-Review shows recording ambiguities with a possible quality gain. Accept confirms identity only. Reject removes that candidate. Skip defers for seven days. Open an album in Library to undo a decision. Changed evidence can invalidate previous choices.
+**Review → Confirm Matches** shows recording ambiguities with a possible quality gain. Accept confirms identity only. Reject removes that candidate. Skip defers for seven days. Open an album in Library to undo a decision. Changed evidence can invalidate previous choices.
 
 Watchlist tracks explicit watches and external requests. **Missing from Tidarr** lists complete negative searches. The external form opens separately. Confirm submission only after sending it yourself. A lossy match without a quality improvement stays quiet and scheduled. Stop watching ends special monitoring and preserves request history. Ordinary discovery continues.
 
@@ -68,3 +68,15 @@ PYTHONPATH=src python3 scripts/rehearse-migration.py --detached-v1 inbox/v1.sqli
 Open an active album and expand **Manual Match**. Paste a Tidal album link (with or without an artist slug), an album link from your configured Tidarr instance, or a numeric ID, select **Compare edition**, then refresh the comparison after the worker runs. The preview uses the normal Tidarr queue limits, cooldowns and cached results. The Library shows **Comparison Pending** until the preview is ready. Open **Review** to confirm a ready comparison or retry a failed lookup. Canceling or a failed lookup restores the previous Library result.
 
 Check the tracks and warnings before selecting **Confirm match**. Missing tracks are allowed and may leave gaps if you choose to download in Tidarr. Confirmation pins the edition for future comparisons. It cannot establish better quality or start a download. **No match found** records your finding until the next automatic comparison and offers the usual request and watch options. **Undo · Return to automatic** clears the manual decision and queues routine discovery. Leaving the form alone requires no action.
+
+## Guided matching
+
+**Review** has three panels. **Confirm Matches** covers proposed upgrades. **Find Missing Albums** opens one album at a time. **Manual Comparisons** collects ready and failed previews and outstanding manual follow-ups.
+
+The missing queue requires a completed V2 search with no match, tied to the current inventory job and latest snapshot. Imported results, incomplete checks, active watches and pending previews stay out. Submit a link to queue comparison and advance. No Match Found records a manual negative and keeps normal checks enabled. The same music and candidate evidence will not be raised again after an unchanged search. Skip defers the album until another pass, behind untouched albums.
+
+Give a browser agent with access to the portal and Tidarr the link from **Open guided matching for an agent** at `/review/missing?agent=1`. The instructions stay open as it advances. A suggested prompt follows.
+
+> Work through one pass using the matching guide on this page. Queue likely matches for me to confirm. Stop at the end of the pass or on an access or rate-limit error. Report submitted, unmatched and skipped counts.
+
+This is a guided browser workflow. It grants no new access. Upgrader queues submitted comparisons under its existing limits. Searches made directly in Tidarr are outside Upgrader’s request counter.

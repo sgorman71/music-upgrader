@@ -120,7 +120,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(status(self.store)['tidarr_used'], 5)
         page = client.get('/album/' + sid).text
         self.assertIn('1 library tracks unpaired', page)
-        self.assertIn('Review manual match', client.get('/review').text)
+        self.assertIn('Review manual match', client.get('/review?status=manual').text)
         self.assertIn(sid, client.get('/library?status=review').text)
         token = re.search('name="token" value="(.*?)"', page)[1]
         self.assertIn('comparison changed', post('confirmed', token='old'))
@@ -150,11 +150,11 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(queue_edition_rechecks(self.store, 'US'), 0)
         self.assertGreater(progress(self.store, self.config, now=self.now)['oldest_pending'], 0)
         client = create_portal(self.path).test_client()
-        self.assertNotIn('Check manually', client.get('/review').text)
+        self.assertNotIn('Check manually', client.get('/review?status=manual').text)
         self.now += 2 * HOUR
         self.provider['/proxy/tidal/v2/search']['albums'] = dict(totalNumberOfItems=0, items=[])
         self.scheduler.tick()
-        self.assertIn('Check manually', client.get('/review').text)
+        self.assertIn('Check manually', client.get('/review/missing').text)
         self.assertIn('Leave automatic', client.get('/album/' + self.latest()['decision']['snapshot_id']).text)
 
     def test_manual_match_is_not_a_quality_override(self):

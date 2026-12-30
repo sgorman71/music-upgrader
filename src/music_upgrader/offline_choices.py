@@ -218,6 +218,9 @@ def choose(store, sid, action, target, revision, *, now=None):
 
 
 def initialize_manual(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS matching_pass(
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, album_id INTEGER, territory TEXT,
+        dismissed TEXT, UNIQUE(album_id,territory))""")
     db.execute("""CREATE TABLE IF NOT EXISTS manual_followups(
         album_id INTEGER, territory TEXT, original TEXT NOT NULL, review_id TEXT,
         PRIMARY KEY(album_id,territory))""")
@@ -295,3 +298,38 @@ def manual_choice(store, sid, action, token, value, now, interval, tidarr_url=No
             db.execute('UPDATE sync_jobs SET snapshot=? WHERE album_id=? AND territory=?',
                        (result['snapshot_id'], *key))
         return result['snapshot_id']
+
+
+def matching_signature(store, sid):
+    """Ignore timestamps and rank changes when the music and candidates are unchanged."""
+    data = store.inspect(sid)
+    return _digest((_recording(data['library']), sorted((c['id'], _digest(_recording(c))) for c in data['candidates'])))
+
+
+def matching_queue(store, cutoff=None):
+    from .offline_store import VERSION
+    db = store._db
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_jobs'").fetchone():
+        return [], 0
+    if cutoff is None:
+        cutoff = db.execute('SELECT coalesce(max(sequence),0) FROM matching_pass').fetchone()[0]
+    # Replaying an imported snapshot does not give it a V2 job or a fresh search.
+    query = f"""SELECT s.id,m.dismissed FROM ({LATEST_SQL}) s
+        JOIN sync_jobs j ON j.album_id=s.album_id AND j.territory=s.territory AND j.snapshot=s.id
+        JOIN sync_queue q ON q.album_id=s.album_id AND q.territory=s.territory
+        JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
+        LEFT JOIN matching_pass m ON m.album_id=s.album_id AND m.territory=s.territory
+        WHERE json_extract(d.outcome,'$.status')='not_found'
+          AND json_extract(d.outcome,'$.search_complete')=1
+          AND json_extract(d.outcome,'$.evidence_complete')=1
+          AND json_extract(s.search,'$.manual') IS NULL
+          AND json_extract(s.search,'$.search_pages')>0
+          AND coalesce(m.sequence,0)<=?
+          AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.album_id=s.album_id
+                          AND w.territory=s.territory AND w.active=1)
+          AND NOT EXISTS (SELECT 1 FROM manual_previews p WHERE p.album_id=s.album_id
+                          AND p.territory=s.territory)
+          AND NOT EXISTS (SELECT 1 FROM sync_gaps g WHERE g.album_id=s.album_id AND g.territory=s.territory)
+        ORDER BY coalesce(m.sequence,0),s.cursor"""
+    return [sid for sid, prior in db.execute(query, (VERSION, cutoff))
+            if not prior or prior != matching_signature(store, sid)], cutoff

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for, render_template_string
 
 from .offline_discovery import _usable, compare
-from .offline_choices import initialize_manual, manual_choice, manual_preview
+from .offline_choices import initialize_manual, manual_choice, manual_preview, matching_queue, matching_signature
 from .offline_store import _explain
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
@@ -294,16 +294,21 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                                      revision=state['revision'], status='recommend' if key == 'upgrades' else 'review',
                                      link=handoff(data['library'], best['tidal_id'])))
                 counts[key] += 1
+        counts['confirm'] = counts['review']
+        counts['manual'] = 0
+        counts['missing'] = len(matching_queue(g.store)[0])
         for sid, stage in g.store._db.execute(f"""SELECT s.id,p.state FROM ({LATEST_SQL}) s
                 LEFT JOIN manual_followups f ON s.id=f.review_id
                 LEFT JOIN manual_previews p ON p.album_id=s.album_id AND p.territory=s.territory
                 JOIN decisions d ON d.snapshot_id=s.id AND d.version=?
-                WHERE (p.state IN ('ready','failed') OR (p.state IS NULL AND f.review_id IS NOT NULL))
+                WHERE (p.state IN ('ready','failed') OR (p.state IS NULL AND f.review_id IS NOT NULL
+                       AND json_extract(d.outcome,'$.status')='incomplete'))
                 AND json_extract(d.outcome,'$.status')!='unavailable' ORDER BY s.cursor""", (VERSION,)):
-            if view == 'review' and offset <= counts['review'] < offset + PAGE_SIZE:
+            if view == 'manual' and offset <= counts['manual'] < offset + PAGE_SIZE:
                 data = g.store.inspect(sid)
                 rows.append(dict(data['decision'], library=data['library'], manual_review=True, stage=stage))
-            counts['review'] += 1
+            counts['manual'] += 1
+        counts['review'] = counts['confirm'] + counts['manual'] + counts['missing']
         return rows, counts
 
     # Cache only filter membership for immutable snapshots, never album payloads.
@@ -361,8 +366,9 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 elif row['decision'] in ('recommend', 'review', 'no_upgrade'):
                     row['label'] = watch_label(row, choices(g.store, g.store.inspect(row['snapshot_id'])))
         elif view in ('upgrades', 'review'):
-            rows, counts = action_rows(view, offset)
-            total = counts[view]
+            panel = 'manual' if view == 'review' and status == 'manual' else view
+            rows, counts = action_rows(panel, offset)
+            total = counts['confirm' if panel == 'review' else panel]
         elif view == 'library':
             if status in ('incomplete', 'edition'):  # Previously bookmarked search results.
                 status = 'pending'
@@ -426,6 +432,45 @@ def create_portal(path, search=None, edition=None, *, configure=None):
         return render_template('offline.html', view=view, rows=rows, pages=pages, sync=sync,
                                filters={k: v for k, v in FILTERS.items() if k in available},
                                coverage=coverage, watching=g.watch.list_count(), counts=counts, q=q, status=status, page=page)
+
+    @app.route('/review/missing', methods=['GET', 'POST'])
+    def matching():
+        from .v2_sync import DAY, _policy
+        cfg = app.config.get('SYNC_CONFIG')
+        agent = request.args.get('agent') == '1'
+        cutoff = request.values.get('cutoff', type=int)
+        if cutoff is not None and not 0 <= cutoff < 2**63:
+            abort(400)
+        with g.store.atomic():
+            queue, cutoff = matching_queue(g.store, cutoff)
+            sid = queue[0] if queue else None
+            if request.method == 'POST':
+                if not sid or request.form.get('sid') != sid:
+                    return redirect(url_for('matching', agent=int(agent), cutoff=cutoff, result='changed'), 303)
+                action = request.form.get('action')
+                if action not in ('skip', 'lookup', 'absent'):
+                    abort(400)
+                if action == 'lookup':
+                    try:
+                        manual_choice(g.store, sid, action, '', request.form.get('album', ''),
+                                      g.now, DAY * _policy(g.store._db)['recheck_days'],
+                                      getattr(cfg, 'tidarr_url', None))
+                    except ValueError:
+                        return redirect(url_for('matching', agent=int(agent), cutoff=cutoff, result='invalid'), 303)
+                else:
+                    data = g.store.inspect(sid)
+                    signature = matching_signature(g.store, sid) if action == 'absent' else None
+                    g.store._db.execute("""INSERT OR REPLACE INTO matching_pass(album_id,territory,dismissed)
+                                           VALUES(?,?,?)""", (data['library']['id'], data['territory'], signature))
+                    if action == 'absent':
+                        manual_choice(g.store, sid, action, '', '', g.now,
+                                      DAY * _policy(g.store._db)['recheck_days'])
+                return redirect(url_for('matching', agent=int(agent), cutoff=cutoff, result=action), 303)
+            item = g.store.inspect(sid) if sid else None
+        return render_template('offline.html', view='matching', agent=agent, item=item, remaining=len(queue),
+                               cutoff=cutoff, sid=sid, search_link=handoff(item['library'], None) if item else None,
+                               lidarr_link=url_for('lidarr_album', sid=sid) if sid and cfg and cfg.enabled
+                               and 'lidarr_album' in app.view_functions else None)
 
     @app.get('/album/<sid>')
     def detail(sid):
