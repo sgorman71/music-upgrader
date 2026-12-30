@@ -132,6 +132,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['reason'], 'candidate_incomplete')
         self.assertEqual(queue_edition_rechecks(self.store, 'US'), 1)
         self.assertEqual(queue_edition_rechecks(self.store, 'US'), 0)
+        self.assertGreater(progress(self.store, self.config, now=self.now)['oldest_pending'], 0)
         client = create_portal(self.path).test_client()
         self.assertNotIn('Check manually', client.get('/review').text)
         self.now += 2 * HOUR

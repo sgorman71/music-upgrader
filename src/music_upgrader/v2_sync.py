@@ -21,6 +21,7 @@ from .offline_choices import initialize_manual
 HOUR = 3600000
 DAY = 24 * HOUR
 WAIT_FOR_CHANGE = 2**63 - 1
+PRIORITY_RECHECK = -1
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ def queue_edition_rechecks(store, country):
                               (*key, row['id'])).rowcount:
                 continue
             db.execute('DELETE FROM sync_steps WHERE album_id=? AND territory=?', key)
-            db.execute('UPDATE sync_queue SET due=-1 WHERE album_id=? AND territory=?', key)
+            db.execute('UPDATE sync_queue SET due=? WHERE album_id=? AND territory=?', (PRIORITY_RECHECK, *key))
             queued += 1
     return queued
 
@@ -240,7 +241,10 @@ def progress(store, config=None, *, now=None):
             bucket = _bucket(row, json.loads(row['outcome'] or '{}'), now, watch)
             counts[bucket] += 1
             if bucket not in ('ceiling', 'checked'):
-                since = min(row['queued'] or inventory, row['due'], watch or WAIT_FOR_CHANGE)
+                queued = row['queued'] or inventory
+                # The priority marker is not a timestamp.
+                deadline = queued if row['due'] == PRIORITY_RECHECK else row['due']
+                since = min(queued, deadline, watch or WAIT_FOR_CHANGE)
                 oldest = min(oldest, since) if oldest is not None else since
             if row['held'] or max(row['next_retry_at'] or 0, row['until_ms'] or 0, row['retry'] or 0) > now:
                 held += 1
@@ -654,7 +658,7 @@ class Scheduler:
                 group = 2
             # Every fourth turn serves the oldest even with a steady stream of lossy records.
             prefer = served[group] % 4 != 3 and row['lossy']
-            key = (row['due'] != -1, not prefer, watch if group == 1 else row['due'], row['album_id'])
+            key = (row['due'] != PRIORITY_RECHECK, not prefer, watch if group == 1 else row['due'], row['album_id'])
             if group not in best or key < best[group][0]:
                 best[group] = key, row
         for offset in range(4):
