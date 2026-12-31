@@ -58,7 +58,7 @@ scripts/check.sh
 .venv/bin/python scripts/metadata-smoke-test.py
 ```
 
-`check.sh` runs unittest, Python compilation and build-pin validation; there is no separate configured linter/typechecker. Both smoke tests use temporary loopback servers and synthetic data, not real services or acquisitions. Decoder-dependent checks skip without FFmpeg; JavaScript checks skip without Node. CI uses the pinned Python image and runs `check.sh`, without image publication.
+`check.sh` runs unittest, Python compilation and build-pin validation; there is no separate configured linter/typechecker. Both smoke tests use temporary loopback servers and synthetic data, not real services or acquisitions. Decoder-dependent checks skip without FFmpeg; JavaScript checks skip without Node. CI uses the pinned Python image and runs `check.sh`. A separate [V2 delivery workflow](.github/workflows/delivery.yml) builds Linux AMD64 Discovery images. See [managed delivery](docs/deployment.md#managed-delivery) for publishing and rollback.
 
 Inspect V2 options without starting a server or contacting a provider.
 

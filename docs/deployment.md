@@ -19,6 +19,12 @@ curl -fsS http://127.0.0.1:8788/readyz
 
 Readiness checks the configured worker thread. Provider authentication, budget and inventory progress need separate checks in Settings. See [V2 recovery](operations.md#v2-backup-and-recovery) before replacing an existing image.
 
+## Managed delivery
+
+Every commit introduced on main runs the tests and synthetic smoke checks. The candidate uses Dockerfile.v2, isolated state and a disabled network for the readiness test. The service starts without provider sync. A passing build publishes to `ghcr.io/sgorman71/music-upgrader` under a full commit SHA tag. Match the image revision label to the exact [source tree](https://github.com/sgorman71/music-upgrader) and follow the V2 build instructions above to reproduce the build from that commit. Preserve the bundled license and notice files.
+
+Only successful mainline snapshots advance the private deployment digest. Portainer polls every ten minutes. Verify the live digest, mounted state and readiness independently. To roll back, restore a compatible image digest in the private manifest without changing the last promoted revision. Weekly retention reviews skip deletion without confirmation of live state. The V1 workflow and CLI remain separate.
+
 ## Legacy V1 deployment
 
 The remaining sections apply only to the V1 coordinator.
