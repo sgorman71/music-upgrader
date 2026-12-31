@@ -311,12 +311,12 @@ class RuntimeTests(unittest.TestCase):
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             arguments(['--enable-sync'])
         path = self.database.with_name('session')
-        path.write_text(self.settings['session_secret'])
+        path.write_text('permission test fixture')
         path.chmod(0o644)
         with self.assertRaises(ValueError):
             read_secret(path)
         path.chmod(0o600)
-        self.assertEqual(read_secret(path), self.settings['session_secret'])
+        self.assertEqual(read_secret(path), 'permission test fixture')
 
     def test_pause_is_protected_and_durable(self):
         from music_upgrader.v2_sync import SyncConfig, status

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- The V1 import API returns a fixed review message with HTTP 409 and the existing review link. Permission tests use an inert fixture.
+
 **v2.0.0-beta.1** is the development baseline. The Python package uses the equivalent `2.0.0b1` spelling.
 
 ### Changed
