@@ -866,8 +866,8 @@ def create_app(service, secret_key, admin_password_hash, cli_token, metadata=Non
         data = payload(['reason', 'mapping', 'review_token'])
         try:
             return jsonify(import_action(plan_id, job_id, action, data.get('reason', ''), data.get('mapping'), data.get('review_token'), request.headers.get('Idempotency-Key')))
-        except ImportReviewRequired as error:
-            return jsonify(error=str(error), review_url='/api/v1/plans/' + plan_id + '/downloads/' + job_id + ('/review-partial' if action.endswith('-partial') else '/review')), 409
+        except ImportReviewRequired:
+            return jsonify(error='Review the track mapping before importing.', review_url='/api/v1/plans/' + plan_id + '/downloads/' + job_id + ('/review-partial' if action.endswith('-partial') else '/review')), 409
 
     @app.route('/plans/<plan_id>/albums/<int:album_id>/tidal-request', methods=['GET', 'POST'])
     @protected

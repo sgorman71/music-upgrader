@@ -1,5 +1,6 @@
 """Import mapping corrections use fake Lidarr and temporary staged files."""
 import unittest
+from unittest.mock import patch
 import test_imports as fixtures
 import test_import_ui as ui_fixtures
 from music_upgrader.imports import ImportReviewRequired
@@ -76,6 +77,18 @@ class ImportReviewTests(unittest.TestCase):
 
 class ImportReviewUiTests(unittest.TestCase):
     setUp = ui_fixtures.ImportUiTests.setUp
+
+    def test_review_required_keeps_exception_details_private(self):
+        with patch.object(self.f.imports, 'accept', side_effect=ImportReviewRequired('internal marker')):
+            for suffix in ('', '-partial'):
+                result = self.client.post(self.api + '/accept' + suffix, json={}, headers=self.auth)
+                self.assertEqual(result.status_code, 409)
+                self.assertEqual(result.json, {
+                    'error': 'Review the track mapping before importing.',
+                    'review_url': self.api + '/review' + suffix,
+                })
+        self.assertEqual(self.f.client.calls, 0)
+        self.assertTrue(self.f.audio.exists())
 
     def test_accept_mapping_failure_links_to_read_only_review(self):
         original = self.f.client.discover
