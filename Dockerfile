@@ -29,7 +29,7 @@ RUN mkdir -p /state \
     && chown ${APP_UID}:${APP_GID} /state \
     && chmod 700 /state \
     && chmod -R a-w /app
-LABEL org.opencontainers.image.source="https://github.com/sgorman71/music-upgrader-public" \
+LABEL org.opencontainers.image.source="https://github.com/sgorman71/music-upgrader" \
       org.opencontainers.image.description="Music download verification and explicitly approved Lidarr imports"
 USER ${APP_UID}:${APP_GID}
 EXPOSE 8787

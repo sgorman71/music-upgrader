@@ -36,8 +36,8 @@ Examples use `/srv/music-upgrader/state`, `/srv/music-upgrader/secrets`, `/srv/m
 Clone on the Docker host and build a reviewed, clean commit:
 
 ```bash
-git clone https://github.com/sgorman71/music-upgrader-public.git
-cd music-upgrader-public
+git clone https://github.com/sgorman71/music-upgrader.git
+cd music-upgrader
 git status --short
 revision=$(git rev-parse HEAD)
 image_tag="music-upgrader:$(git rev-parse --short=12 HEAD)"

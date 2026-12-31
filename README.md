@@ -38,8 +38,8 @@ See [Daily use](docs/v2-service.md#daily-use) for missing tracks, Tidal requests
 Use Python 3.11 or later. CI and both images pin Python 3.15.3. Start in a fresh checkout.
 
 ```bash
-git clone https://github.com/sgorman71/music-upgrader-public.git
-cd music-upgrader-public
+git clone https://github.com/sgorman71/music-upgrader.git
+cd music-upgrader
 ```
 
 The direct application dependencies are Flask 3.1.3, Waitress 3.0.2 and Mutagen 1.48.1. [requirements.lock](requirements.lock) pins their complete transitive dependency set and artifact hashes; install that lock rather than only the direct packages.
