@@ -500,7 +500,12 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                                   current=quality(json.loads(after)), omitted=json.loads(titles or '[]'))
                              for result, at, before, after, titles in records]
         saved = comparison(data) if not state['rejected'] else None
+        unavailable_tracks = [
+            track['title'] for track in (best['album'].get('tracks') or [])
+            if track.get('available') is False or track.get('stream_ready') is False
+        ] if best else []
         return render_template('offline.html', view='album', verifications=verifications,
+                               unavailable_tracks=unavailable_tracks,
                                saved=saved, preview=preview, manual_review=bool(followup),
                                data=data, best=best, kept=state['kept'],
                                state=state, coverage=progress(g.store, cfg),

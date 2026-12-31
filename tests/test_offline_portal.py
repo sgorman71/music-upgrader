@@ -37,6 +37,19 @@ class PortalTests(unittest.TestCase):
         db.execute("INSERT OR REPLACE INTO sync_jobs(album_id,territory,snapshot) VALUES (?,'US',?)", (aid,sid))
         return sid
 
+    def test_unavailable_track_explains_blocked_edition(self):
+        for flag in ('available', 'stream_ready'):
+            with self.subTest(flag=flag):
+                album = candidate(2)
+                album['tracks'][0][flag] = False
+                sid = self.save([album])
+                page = self.client.get('/album/' + sid).text
+                self.assertIn('Upgrade blocked by track availability', page)
+                self.assertIn('<li>Song</li>', page)
+                self.assertNotIn('Verify Upgrade', page)
+        sid = self.save([candidate(3)])
+        self.assertNotIn('blocked by track availability', self.client.get('/album/' + sid).text)
+
     def partial(self, tier='HI_RES_LOSSLESS'):
         from music_upgrader.v2_sync import initialize_sync
         initialize_sync(self.store)

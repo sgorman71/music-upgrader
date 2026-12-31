@@ -571,6 +571,27 @@ class SyncTests(unittest.TestCase):
     def report(self):
         return progress(self.store, self.config, now=self.now)
 
+    def test_progress_counts_current_manual_decisions_once(self):
+        self.start()
+        data = self.latest()
+        db = self.store._db
+        for action, albums in [('absent', []), ('confirmed', data['candidates'][:1])]:
+            with self.subTest(action=action):
+                self.now += 1
+                sid = self.store.ingest(data['library'], albums, territory='US', manual=action,
+                                        observed_at=self.now)['snapshot_id']
+                self.assertEqual(self.report()['pending'], 1)
+                db.execute('UPDATE sync_jobs SET snapshot=?', (sid,))
+                report = self.report()
+                self.assertEqual((report['checked'], report['manual_checked'], report['total']), (1, 1, 1))
+                self.assertEqual((report['unfinished'], report['incomplete'], report['oldest_pending']), (0, 0, None))
+        db.execute("UPDATE sync_jobs SET reason='error'")
+        self.assertEqual(self.report()['incomplete'], 1)
+        self.assertEqual(self.report()['manual_checked'], 0)
+        db.execute('UPDATE sync_queue SET due=?', (self.now,))
+        self.assertEqual(self.report()['pending'], 1)
+        self.assertEqual(self.report()['manual_checked'], 0)
+
     def test_inventory_progress_includes_unsampled_albums_and_unknowns_once(self):
         self.assertEqual(self.report()['state'], 'Paused')
         self.provider['/api/v1/album'].extend([dict(id=2, statistics=None), dict(id=3)])

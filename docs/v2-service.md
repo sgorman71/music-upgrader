@@ -54,7 +54,9 @@ Eligible albums return to routine discovery automatically. You do not need to st
 
 ### Discovery status
 
-The homepage separates pending, incomplete and unknown evidence from checked albums and the quality ceiling. Settings shows provider usage and delays. The default limits are cumulative across restarts. Pause and resume never replenish them. Only enable the optional `--rolling-24h` flag with separately approved recurring allowances. Only Tidarr has a request budget. Lidarr counts are informational. Existing charges carry over conservatively. Cached evidence can keep the interface useful while work is paused. Use the portal controls instead of an external writer against live SQLite.
+The homepage includes completed manual matches and manual no-match decisions in the checked total and shows their count in parentheses. Each album counts once. Stale results return to pending, and failed checks remain separate.
+
+When Tidarr marks tracks unavailable or unready to stream, album details list the affected titles. Even a full title match cannot qualify that edition for an upgrade while those tracks are unavailable. Settings shows provider usage and delays. The default limits are cumulative across restarts. Pause and resume never replenish them. Only enable the optional `--rolling-24h` flag with separately approved recurring allowances. Only Tidarr has a request budget. Lidarr counts are informational. Existing charges carry over conservatively. Cached evidence can keep the interface useful while work is paused. Use the portal controls instead of an external writer against live SQLite.
 
 ## Build and start
 

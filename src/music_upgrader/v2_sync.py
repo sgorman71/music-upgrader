@@ -270,8 +270,12 @@ def _bucket(row, decision, now):
         return 'ceiling'
     if not state or row['snapshot'] != row['id'] or row['due'] <= now:
         return 'pending'
-    if (row['reason'] or state == 'incomplete' or not decision.get('evidence_complete')
-            or not decision.get('search_complete') or decision.get('reason') == 'hires_unverified'):
+    if row['reason'] or state == 'incomplete' or not decision.get('evidence_complete'):
+        return 'incomplete'
+    # A manual decision concerns one edition or a human search, not an automatic search.
+    if decision.get('reason') in ('manual_confirmed', 'manual_absent'):
+        return 'manual'
+    if not decision.get('search_complete') or decision.get('reason') == 'hires_unverified':
         return 'incomplete'
     return 'checked'
 
@@ -282,6 +286,7 @@ def progress(store, config=None, *, now=None):
     now = time.time_ns() // 1000000 if now is None else now
     country = config.territory.upper() if config else 'US'
     counts = dict(unknown=0, ceiling=0, pending=0, incomplete=0, checked=0)
+    manual_checked = 0
     cycle = db.execute('SELECT inventory,failed,last_check FROM sync_cycle WHERE territory=?',
                        (country,)).fetchone() if _table(db, 'sync_cycle') else None
     inventory, failed, last_check = cycle or (None, False, None)
@@ -303,6 +308,9 @@ def progress(store, config=None, *, now=None):
         for row in _work(db, country):
             due = _timing(row, discovery_due)
             bucket = _bucket(row, json.loads(row['outcome'] or '{}'), now)
+            if bucket == 'manual':
+                manual_checked += 1
+                bucket = 'checked'
             counts[bucket] += 1
             if bucket not in ('ceiling', 'checked'):
                 queued = row['queued'] or inventory
@@ -347,7 +355,7 @@ def progress(store, config=None, *, now=None):
             blocker = f'{held} delayed or held by retry rules or saved preferences.'
         elif inventory is None:
             blocker = 'Waiting for the first successful Lidarr inventory.'
-    return dict(counts, total=sum(counts.values()), unfinished=sum(counts[k] for k in ('unknown','pending','incomplete')),
+    return dict(counts, manual_checked=manual_checked, total=sum(counts.values()), unfinished=sum(counts[k] for k in ('unknown','pending','incomplete')),
                 oldest_pending=oldest, last_check=last_check, last_inventory=inventory,
                 inventory_current=current, next_run=next_run, state=state, blocker=blocker, held=held,
                 healthy=current and not blocker)

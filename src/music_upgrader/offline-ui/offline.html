@@ -62,7 +62,7 @@
 <section class="coverage">
 <div class="line"><strong>Discovery · {{ coverage.state }}</strong></div>
 {% if coverage.blocker %}<p role="status">{{ coverage.blocker }}</p>{% endif %}
-<p>{{ coverage.total }} albums{{ ' · Last known inventory' if not coverage.inventory_current }} · {{ coverage.checked }} checked · {{ coverage.ceiling }} at 24-bit FLAC</p>
+<p>{{ coverage.total }} albums{{ ' · Last known inventory' if not coverage.inventory_current }} · {{ coverage.checked }} checked{% if coverage.manual_checked %} ({{ coverage.manual_checked }} manual){% endif %} · {{ coverage.ceiling }} at 24-bit FLAC</p>
 {% if coverage.total %}<progress aria-label="Assessed or at quality ceiling" max="{{ coverage.total }}" value="{{ coverage.checked + coverage.ceiling }}"></progress>{% endif %}
 <p>{{ coverage.pending }} pending or stale · {{ coverage.incomplete }} incomplete checks · {{ coverage.unknown }} with missing Lidarr details</p>
 <small>Last inventory · {{ coverage.last_inventory|local_time }} · Last completed check · {{ coverage.last_check|local_time }}</small>
@@ -227,7 +227,13 @@
 <p>{{ best.matched }} of {{ best.matched + best.missing }} tracks paired · No action needed.</p>
 {{ compare(lib,best) }}
 {% else %}
+{% if unavailable_tracks and saved and d.status in ('review','recommend','no_upgrade') %}
+<h2>Upgrade blocked by track availability</h2>
+<p>Tidarr marked the following tracks as unavailable or not ready to stream. This edition cannot qualify for an upgrade while any track is unavailable.</p>
+<ul>{% for title in unavailable_tracks %}<li>{{ title or 'Untitled track' }}</li>{% endfor %}</ul>
+{% else %}
 <h2>{{ 'No action needed' if d.status in ('review','recommend') else outcome(d.status,d.reason) }}</h2>
+{% endif %}
 {% if d.status not in ('review','recommend') %}<p>{{ d.explanation or reasons.get(d.reason,d.reason|replace('_',' ')|capitalize) }}</p>{% endif %}
 
 {% if state.deferred and not (verifications and verifications[0].sid==d.snapshot_id) %}<p role="status">Keeping your copy. Deferred until {{ state.deferred|local_time }}.</p>
