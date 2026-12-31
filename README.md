@@ -2,9 +2,13 @@
 
 **v2.0.0-beta.1** · Python package `2.0.0b1` · [GPL-2.0-or-later](LICENSE)
 
-[![CI](https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml/badge.svg)](https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml)
-
 Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It shows where you might gain quality, which tracks differ and which matches need a decision. You choose what to download in Tidarr and import through Lidarr. Music Upgrader saves decisions and verifies the result against Lidarr.
+
+<p align="center">
+  <a href="https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/sgorman71/music-upgrader/ci.yml?branch=main&amp;label=CI"></a>
+  <a href="pyproject.toml"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-007ec6"></a>
+  <a href="LICENSE"><img alt="license GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-5555aa"></a>
+</p>
 
 ![Upgrades dashboard with three potential upgrades, four albums to review and discovery paused](docs/images/upgrades.png)
 
