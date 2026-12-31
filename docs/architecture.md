@@ -3,13 +3,20 @@
 ## V2 data flow
 
 ```mermaid
-flowchart LR
-    L[Lidarr inventory] --> W[Discovery worker]
-    T[Tidarr catalog] --> W
-    W --> S[(Discovery SQLite)]
-    S --> P[Portal]
-    P -->|Decisions and settings| S
-    P -->|Verify Upgrade| L
+flowchart TB
+    T[Tidarr] -->|Catalog editions| W
+    L[Lidarr] -->|Library metadata| W
+    L -.->|Verify Upgrade| P
+    W[Discovery worker] -->|Evidence| DB[(SQLite)]
+    DB -->|Queue| W
+    P[Web portal] -->|Choices| DB
+    DB -->|Results| P
+    classDef provider fill:#163248,stroke:#7ac5ee,color:#edf8ff
+    classDef service fill:#183c30,stroke:#9be7b6,color:#edf5ef
+    classDef store fill:#42341c,stroke:#efca83,color:#fff2d6
+    class L,T provider
+    class W,P service
+    class DB store
 ```
 
 [The runtime](../src/music_upgrader/v2_runtime.py) serves the portal and optionally starts one [sync worker](../src/music_upgrader/v2_sync.py). Provider access is read-only. The worker writes local jobs, request charges, evidence and deadlines. Browser links open external services under the user's control.
@@ -41,16 +48,16 @@ flowchart LR
 
 ## Components and files
 
-Python module names below are relative to `src/music_upgrader/`.
+Application paths are relative to `src/music_upgrader/`. The `migrations/`, `tests/` and `scripts/` directories are at the repository root.
 
 | Path | Responsibility |
 | --- | --- |
-| `src/music_upgrader/web.py`, `templates/`, `static/` | Authenticated web/API, server-rendered UI and local assets |
+| `web.py`, `templates/`, `static/` | Authenticated web/API, server-rendered UI and local assets |
 | `planning.py`, `metadata.py`, `discovery.py` | Selections, snapshots, automatic matching and saved scans |
 | `acquisition.py`, `worker.py` | Durable sequential jobs and existing Tidarr adapter |
 | `policy.py`, `capture.py`, `imports.py` | Measurements, artifact evidence, explicit imports and scoped cleanup |
 | `cli.py` | HTTP client; no direct server database or artifact access |
-| `migrations/` | Ordered transactional SQLite migrations; current schema 16 |
+| `migrations/` | Ordered transactional SQLite migrations. [Schema 17](../migrations/017-tidal-request-watchlist.sql) adds the Tidal request watchlist. |
 | `tests/`, `scripts/` | Synthetic tests, maintenance and build tools |
 
 The coordinator has three polling threads in one process: download/import polling, Tidal discovery, and independent Lidarr synchronization. Slow catalog reads do not hold up download polling. A persisted catalog policy and batch scheduler govern background discovery; interactive metadata reads retain priority but honor source cooldowns. SQLite retains scans, batches, request history, confirmations, attempts and decisions; no external task service is required. A process lock prevents two coordinators owning one database.

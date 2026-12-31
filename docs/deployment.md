@@ -21,9 +21,15 @@ Readiness checks the configured worker thread. Provider authentication, budget a
 
 ## Managed delivery
 
-Every commit introduced on main runs the tests and synthetic smoke checks. The candidate uses Dockerfile.v2, isolated state and a disabled network for the readiness test. The service starts without provider sync. A passing build publishes to `ghcr.io/sgorman71/music-upgrader` under a full commit SHA tag. If the registry manifest lookup fails, the workflow checks GitHub Packages for an existing commit tag before attempting a push. Match the image revision label to the exact [source tree](https://github.com/sgorman71/music-upgrader) and follow the V2 build instructions above to reproduce the build from that commit. Preserve the bundled license and notice files.
+The [delivery workflow](../.github/workflows/delivery.yml) runs on pull requests and every push to `main`, including documentation changes. Pull requests stop after validation. For pushes, [commit selection](../scripts/commits.py) requires the previous tip on the new tip’s first-parent history and accepts 1–256 new commits.
 
-Only successful mainline snapshots advance the private deployment digest. Portainer polls every ten minutes. Verify the live digest, mounted state and readiness independently. To roll back, restore a compatible image digest in the private manifest without changing the last promoted revision. Weekly retention reviews skip deletion without confirmation of live state. The V1 workflow and CLI remain separate.
+For each revision, the [candidate workflow](../.github/workflows/candidate.yml) runs tests, documentation checks and both synthetic smoke checks. It builds `Dockerfile.v2` for Linux AMD64 and checks readiness with disposable state, networking disabled and provider sync off.
+
+On a push, the workflow uses the GitHub Actions token to publish or verify `ghcr.io/sgorman71/music-upgrader:sha-<full-commit-SHA>`. If manifest lookup fails, it checks GitHub Packages before pushing. It pulls the resulting digest and compares the image ID with the tested build. To reproduce a build, check out the revision in the image label and follow the V2 build instructions above. Preserve the license and notice files.
+
+Only successful first-parent commits qualify for [promotion](../scripts/promote.py). The `DEPLOYMENT_TOKEN` repository secret grants access to update the private deployment manifest by digest. The script skips revisions already promoted or superseded. Check the Portainer polling interval in the target environment and verify the running digest, mounted state and readiness independently.
+
+For rollback, restore a compatible digest in the private manifest while preserving the last promoted revision. Follow [V2 recovery](operations.md#v2-backup-and-recovery) for state compatibility. The weekly [retention review](../.github/workflows/retention.yml) lists up to five recent SHA-tagged builds and never deletes images.
 
 ## Legacy V1 deployment
 
@@ -51,7 +57,7 @@ docker build --tag "$image_tag" .
 docker image inspect "$image_tag" --format '{{.Id}}'
 ```
 
-Record the full revision and image ID privately. CI checks source but does not publish images. The Dockerfile pins its base image, package snapshot, FFmpeg and dependencies. Investigate build failures rather than substituting floating pins.
+Record the full revision and image ID privately. The automated image build targets V2 only. The Dockerfile pins its base image, package snapshot, FFmpeg and dependencies. Investigate build failures rather than substituting floating pins.
 
 The image defaults to non-root `10001:10001`. Preserve existing numeric ownership using `--build-arg APP_UID=YOUR_UID --build-arg APP_GID=YOUR_GID` and the same `user` in the manifest. Do not recursively change an existing shared staging tree to match the example. Choose an identity and host ACLs compatible with Tidarr and Lidarr.
 
@@ -101,7 +107,7 @@ docker compose -f /protected/path/compose.yaml ps
 
 For Portainer, select the correct Docker endpoint, paste the complete reviewed manifest, and deploy without pulling: the image must exist on that endpoint. Do not update a shared Tidarr stack for coordinator releases.
 
-Open `http://127.0.0.1:8787/login` on the host or forwarded address. Sign in and inspect Library, Candidates, Status, Plans, History and Settings. Health checks establish only that login responds; separately verify image identity and mounts. Discovery and Lidarr synchronization start automatically under saved limits. Downloads/imports require explicit actions. Do not perform real downloads, imports, history deletion or catalog probes as deployment tests. Check integrity/schema using [Operations](operations.md#backup-and-migration).
+Open `http://127.0.0.1:8787/login` on the host or forwarded address. Sign in and inspect Browse library, Upgrades → All albums, System health, Plans, History and Settings. Health checks establish only that login responds; separately verify image identity and mounts. Discovery and Lidarr synchronization start automatically under saved limits. Downloads/imports require explicit actions. Do not perform real downloads, imports, history deletion or catalog probes as deployment tests. Check integrity/schema using [Operations](operations.md#backup-and-migration).
 
 ## Existing installation transition
 
@@ -111,6 +117,8 @@ Finish or reconcile external work before updating only the coordinator. Preserve
 
 ## Optional Portainer helpers
 
-`scripts/nas-build.py` builds committed source remotely. `scripts/build-tidarr-hires.py` builds the optional pinned Tidarr patch. Run `--help`: builds require explicit `--portainer-url` (origin without `/api`), `--endpoint-id`, `--endpoint-name`, and either `--api-key-file` or `--keychain-service`. Keep actual invocations private. `--prepare-only` needs no Portainer connection.
+[nas-build.py](../scripts/nas-build.py) requires a clean checkout, including untracked files. It builds V1 by default. With `--v2` it only builds the image and rejects stack updates. The [optional Tidarr helper](tidarr-hires-fix.md) alone supports `--prepare-only`.
+
+For remote builds, check each helper’s `--help`. Supply `--portainer-url` (origin without `/api`), `--endpoint-id`, `--endpoint-name` and a supported credential option. Keep actual invocations private.
 
 Coordinator stack updates require both `--stack-file` and `--stack-id`. The complete-manifest update sends an empty Portainer environment list; use the UI if your stack depends on saved environment entries. Neither helper is needed for standard Docker deployment.

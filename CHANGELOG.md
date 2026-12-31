@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Validate V2 images in isolation, publish commit tags to GHCR and promote mainline builds by digest (`e3628b5`). Check package versions before pushing a missing tag (`6a5cf9e`).
 - Group routine Python, Docker and GitHub Actions updates by ecosystem each month (`983fd35`).
 
 ## Selected project history

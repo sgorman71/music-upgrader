@@ -6,6 +6,8 @@
 
 Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It shows where you might gain quality, which tracks differ and which matches need a decision. You choose what to download in Tidarr and import through Lidarr. Music Upgrader saves decisions and verifies the result against Lidarr.
 
+![Upgrades dashboard with three potential upgrades, four albums to review and discovery paused](docs/images/upgrades.png)
+
 ## Start here
 
 - **Run V2** — Follow the [deployment guide](docs/deployment.md) and use [Dockerfile.v2](Dockerfile.v2). The [example stack](docs/v2.portainer.yaml) opens on loopback port 8788 with password protection and no live discovery.
@@ -24,7 +26,7 @@ Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It 
 
 **Use Tidarr Edition** confirms the recording. Only a qualifying improvement appears in Upgrades. **Keep Mine & Defer** schedules another comparison in 30–60 days. Routine discovery covers eligible albums automatically. Verified 24-bit FLAC albums skip catalog checks until their inventory changes.
 
-See [Daily use](docs/v2-service.md#daily-use) for missing tracks, Tidal requests and verification rules.
+See the [partial edition example](docs/v2-service.md#confirm-matches) before accepting a match with missing tracks. See [Daily use](docs/v2-service.md#daily-use) for missing tracks, Tidal requests and verification rules.
 
 ## Reference
 
@@ -58,7 +60,7 @@ scripts/check.sh
 .venv/bin/python scripts/metadata-smoke-test.py
 ```
 
-`check.sh` runs unittest, Python compilation and build-pin validation; there is no separate configured linter/typechecker. Both smoke tests use temporary loopback servers and synthetic data, not real services or acquisitions. Decoder-dependent checks skip without FFmpeg; JavaScript checks skip without Node. CI uses the pinned Python image and runs `check.sh`. A separate [V2 delivery workflow](.github/workflows/delivery.yml) builds Linux AMD64 Discovery images. See [managed delivery](docs/deployment.md#managed-delivery) for publishing and rollback.
+`check.sh` runs unittest, Python compilation and build-pin validation; there is no separate configured linter/typechecker. Both smoke tests use temporary loopback servers and synthetic data, not real services or acquisitions. Decoder-dependent checks skip without FFmpeg; JavaScript checks skip without Node. CI uses the pinned Python image and runs `check.sh`. The [V2 delivery workflow](.github/workflows/delivery.yml) builds Linux AMD64 images. Every push to `main`, including documentation changes, can update the production image after checks pass. See [managed delivery](docs/deployment.md#managed-delivery) for publishing and rollback.
 
 Inspect V2 options without starting a server or contacting a provider.
 

@@ -2,7 +2,7 @@
 
 ## V2 release checks
 
-Run the [repository checks](../README.md#development-and-tests) before publishing a revision. CI checks the source and does not publish an image. Documentation-only changes need no deployment.
+Run the [repository checks](../README.md#development-and-tests) before publishing a revision. Pull requests test the candidate without publishing. A push to `main` can publish a V2 image and advance the production manifest, even when only documentation changed. Check [managed delivery](deployment.md#managed-delivery) before pushing.
 
 For an authorized runtime update, save the image tag, private stack configuration and a recoverable state backup. Follow [V2 deployment](deployment.md#deploy-v2). Verify readiness, login, Library filters and all three Review panels. Compare provider counters, pause state and the next eligible check with the pre-update values. Opening an external service or submitting a match is unnecessary for these checks.
 
@@ -23,7 +23,7 @@ The remaining sections apply only to the V1 coordinator.
 
 ## Release and deployment
 
-Follow [Deployment](deployment.md). Use committed Git SHA image tags; CI runs checks but does not publish images. The package version is not a release identifier. Keep site-specific commands and infrastructure identifiers in separate private environment documentation.
+Follow [Deployment](deployment.md). Use committed Git SHA image tags; the delivery workflow publishes only V2 images. The package version is not a release identifier. Keep site-specific commands and infrastructure identifiers in separate private environment documentation.
 
 ## Backup and migration
 
@@ -105,7 +105,7 @@ PYTHONPATH=src .venv/bin/python -m music_upgrader.cli \
   --token-file /protected/path/cli-token plan-list
 ```
 
-Follow [Deployment](deployment.md) for a container installation. Documentation-only changes do not require redeployment. Site-specific settings belong outside this repository.
+Follow [Deployment](deployment.md) for a container installation. V1 needs no manual redeployment for documentation changes. The [V2 delivery workflow](deployment.md#managed-delivery) still runs. Site-specific settings belong outside this repository.
 
 Change the admin password under **Settings → Accounts** while signed in. Saving signs out all browser sessions; the new password survives restarts. See [password configuration and recovery](configuration.md#change-the-admin-password).
 
@@ -115,7 +115,7 @@ See [Configuration](configuration.md#background-catalog-schedule-and-status) for
 
 Status charts share a consistent plot area and align bars and observations to time-bucket centers. Missing observations stay blank, without coverage shading. Historical definition changes remain marked.
 
-Settings contains **Tidal Discovery**, **Configuration**, and **Accounts**. The Status backlog chart counts albums without a recorded discovery check; complete manual edition comparisons update discovery history and the backlog using their original observation dates. Reopening cached evidence does not make it fresh.
+Settings contains **Discovery**, **Watchlist**, **Connections** and **Accounts**. The Status backlog chart counts albums without a recorded discovery check; complete manual edition comparisons update discovery history and the backlog using their original observation dates. Reopening cached evidence does not make it fresh.
 
 Manual Tidal album comparisons are recorded separately from HTTP request counts. Complete mismatched or lossy editions still establish a successful lookup, without making them eligible for download. Saved plan evidence is reconciled with historical provenance; existing graph snapshots are preserved.
 

@@ -4,8 +4,12 @@ Use this guide to reproduce decisions from saved evidence. For a persistent serv
 
 Use a sanitized benchmark ZIP with its original scorecard. Keep the ZIP and results private. Run from the repository root in the project's existing Python environment.
 
+Both the benchmark and the store loader read `manifest.json`, `library.jsonl`, `discovery.jsonl`, `pairs.jsonl` and `prior-calibration.jsonl` at the ZIP root. The benchmark also reads `album-pair-scorecard.csv`. Use a fresh output directory for each run because the runner overwrites files with the same names.
+
 ```sh
-PYTHONPATH=src python3 scripts/benchmark-discovery.py inbox/sanitized-benchmark.zip inbox/replay
+umask 077
+replay_dir=$(mktemp -d inbox/replay-XXXXXX) &&
+  PYTHONPATH=src python3 scripts/benchmark-discovery.py inbox/sanitized-benchmark.zip "$replay_dir"
 ```
 
 The runner blocks Python socket operations and reads members directly from the archive. It verifies the baseline matcher and the manifest checksums for library, discovery and paired snapshots. It also compares v1 identity and alignment counts for every pair against the saved scorecard. The input hash in summary.json identifies the entire ZIP, including the prior calibration sample.
@@ -18,7 +22,7 @@ The pure engine in [offline_discovery.py](../src/music_upgrader/offline_discover
 
 ## Isolated discovery store
 
-Use a trusted, sanitized single-territory archive and a local directory restricted to the owner. Run from the v2 worktree. Choose the territory of the archived evidence. Do not point these commands at the live coordinator, a mounted service directory or the v1 workflow database.
+Use a trusted, sanitized single-territory archive and a local directory restricted to the owner. Run from the repository root. Choose the territory of the archived evidence. Do not point these commands at the live coordinator, a mounted service directory or the v1 workflow database.
 
 ```sh
 umask 077

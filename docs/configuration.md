@@ -155,7 +155,7 @@ Partial acceptance submits all independently eligible tracks from that attempt. 
 
 Edition intent values are `same_edition`, `different_release` and `uncertain`; decisions are `confirmed` or `review_required`. A different release needs a reason. IDs and optimistic revisions must match the saved plan/evidence. Selection-draft and legacy synthetic endpoints also exist; consult the [route definitions](../src/music_upgrader/web.py) and [CLI parser](../src/music_upgrader/cli.py) for their complete contracts.
 
-Handled application failures return JSON `error` with HTTP status: authentication 401, CSRF 403, invalid fields 400, absent resources 404, stale/conflicting workflow state 409, rate-limited metadata 429 with a `Retry-After` header, or unavailable metadata/worker 503. Framework routing/method/content-type failures can return Flask HTML responses, including 405; clients must check the response type. Browser pages normally use redirects or rendered error messages. These are operational errors; do not treat a failed import request as proof that no external submission occurred.
+Handled application failures return JSON `error` with HTTP status: authentication 401, CSRF 403, invalid fields 400, absent resources 404, stale/conflicting workflow state 409, rate-limited metadata 429 with a `Retry-After` header, or unavailable metadata/worker 503. When an import needs track review, HTTP 409 includes `error` and `review_url`. Follow the returned link for the full or partial review before retrying. Framework routing/method/content-type failures can return Flask HTML responses, including 405; clients must check the response type. Browser pages normally use redirects or rendered error messages. These are operational errors; do not treat a failed import request as proof that no external submission occurred.
 
 ## Candidate controls
 
@@ -175,7 +175,7 @@ Use `candidates-show SCAN_ID --quality unknown --sort bits --direction desc` to 
 
 ## Bulk backlog resolution
 
-Candidates provides **Organize backlog** and **Review selected** previews directly from saved discovery evidence. No per-album plan is required. The preview groups no demonstrated improvement, no matching Tidal edition, system follow-up and genuine edition choices. Recommendations are proposals until you explicitly apply them. You can uncheck exceptions, apply recommended resolutions to the selected rows, or explicitly choose **Keep current files**. Incomplete searches, source failures and missing metadata are not proof that no upgrade exists and are not given a no-upgrade recommendation.
+Candidates provides **Organize backlog** and **Review selection** previews directly from saved discovery evidence. No per-album plan is required. The preview groups no demonstrated improvement, no matching Tidal edition, system follow-up and genuine edition choices. Recommendations are proposals until you explicitly apply them. You can uncheck exceptions, apply recommended resolutions to the selected rows, or explicitly choose **Keep current files**. Incomplete searches, source failures and missing metadata are not proof that no upgrade exists and are not given a no-upgrade recommendation.
 
 The **Needs your choice** view contains actionable human choices. Other views separate unresolved backlog groups, **Waiting** system work and **Resolved** decisions. Existing Likely upgrades, quality/date/check filters, inline matching evidence and bulk plan creation remain available. **No proven upgrade** means current catalog evidence does not demonstrate improvement; it does not assert that no better edition exists. **No matching Tidal edition found** is limited to the saved completed search.
 
@@ -187,7 +187,7 @@ Deployment alone does not resolve any backlog records. After updating, open Orga
 
 ## Change the admin password
 
-Open **Settings → Account → Change password** while signed in. Enter the current password, a new password of 8–1024 characters, and its confirmation. Saving signs out all browser sessions. Sign in with the new password and update any saved password in your password manager separately.
+Open **Settings → Accounts → Change password** while signed in. Enter the current password, a new password of 8–1024 characters, and its confirmation. Saving signs out all browser sessions. Sign in with the new password and update any saved password in your password manager separately.
 
 The application keeps the configured `--admin-password-hash-file` as the read-only bootstrap. A UI-set hash is saved atomically as an owner-only `admin-password-hash` alongside the database: `/state/admin-password-hash` in the example container. This protected state file overrides the bootstrap after restarts. Plaintext passwords are never saved. CLI, Lidarr and Tidarr credentials are unchanged.
 
@@ -205,7 +205,7 @@ Browser and API metadata reads take precedence over background discovery and aut
 
 ## Library inventory and scan progress
 
-The authenticated **Status** tab at `/status` shows the library total, latest saved scan coverage, scheduling and request activity. The denominator is albums for which Lidarr reports at least one track file, not every album tracked by Lidarr. Inventory uses read-only Lidarr artist/album endpoints, refreshes every five minutes while the coordinator runs, and displays its observation time. It does not query Tidal to enumerate the library.
+The authenticated **System health** page at `/status` shows the library total, latest saved scan coverage, scheduling and request activity. The denominator is albums for which Lidarr reports at least one track file, not every album tracked by Lidarr. Inventory uses read-only Lidarr artist/album endpoints, refreshes every five minutes while the coordinator runs, and displays its observation time. It does not query Tidal to enumerate the library.
 
 | Indicator | Meaning |
 | --- | --- |
@@ -219,7 +219,7 @@ The latest scan automatically picks up new albums, even after completion; it ret
 
 Filesystem changes become visible after Lidarr scans the files and the next inventory refresh. Quality changes refresh independently through Lidarr metadata synchronization; saved Tidal evidence can be reevaluated locally. A failed or invalid inventory read never marks albums removed; last known inventory is shown as stale and retried after 30 seconds. After restart, counts reload from Lidarr and saved scan items are reconciled without repeating completed checks.
 
-The full Lidarr album response has a 64 MiB limit to support large libraries. Other metadata responses retain the 8 MiB limit. The coordinator retains only normalized summaries in its in-memory inventory; scan availability and history stay in existing SQLite rows. Completed Candidates pages refresh every 30 seconds, active scans every 5 seconds; checkbox selections are retained and refresh yields while filter controls are being edited.
+The full Lidarr album response has a 64 MiB limit to support large libraries. Other metadata responses retain the 8 MiB limit. The coordinator retains only normalized summaries in its in-memory inventory; scan availability and history stay in existing SQLite rows. Reload **Upgrades → All albums** to see updated candidates.
 
 ## Background catalog schedule and Status
 
@@ -260,11 +260,11 @@ Settings replaces Account and groups discovery preferences, connection configura
 
 **Settings → Tidal discovery** controls albums per batch (1–100), minimum/maximum wait (1–1440 minutes), request spacing (1–300 seconds), request budget (1–1000) and recheck age (1–365 days). Existing defaults remain 10 albums, 45–90 minutes, five seconds, 60 requests and 30 days. Saved changes apply to the next batch; an active batch retains its settings snapshot. No save clears a cooldown, bypasses a saved wait, or resets automatic rate-limit backoff. Status displays effective batch limits. Estimated albums/day excludes request time and cooldowns.
 
-**Config** accepts Lidarr and Tidarr HTTP(S) service origins plus API keys. Lidarr requires a key; Tidarr's optional key is sent consistently to its catalog and download endpoints. Blank key inputs keep the saved value; Clear saved Tidarr API key explicitly removes it. Keys are never redisplayed. Read-only connection tests use the submitted URLs and retained/replacement keys without saving them. Finish or reconcile downloads/imports before saving connection changes. Changes apply live to all clients and invalidate affected current metadata; historical evidence remains intact. Staging mounts and catalog country remain deployment configuration.
+**Settings → Connections** accepts Lidarr and Tidarr HTTP(S) service origins plus API keys. Lidarr requires a key; Tidarr's optional key is sent consistently to its catalog and download endpoints. Blank key inputs keep the saved value; Clear saved Tidarr API key explicitly removes it. Keys are never redisplayed. Read-only connection tests use the submitted URLs and retained/replacement keys without saving them. Finish or reconcile downloads/imports before saving connection changes. Changes apply live to all clients and invalidate affected current metadata; historical evidence remains intact. Staging mounts and catalog country remain deployment configuration.
 
 Protected connection overrides are atomically stored in owner-only `/state/settings.json` beside the database; they take precedence over startup URL/key-file defaults and survive restarts. Back up this file as protected state; never commit it or print its contents. Discovery preferences and sessions are stored in SQLite.
 
-**Account → Stay logged in for** offers 1 hour (default), 8 hours, 24 hours, 7 days or 30 days. Changes apply on the next sign-in. Expiry is absolute from sign-in, survives restarts and does not slide with activity. Logout revokes the current session, and password changes revoke all sessions. Only session-token hashes are saved. The legacy `/account/password` GET redirects to Settings; existing password form submissions remain supported.
+**Accounts → Stay logged in for** offers 1 hour (default), 8 hours, 24 hours, 7 days or 30 days. Changes apply on the next sign-in. Expiry is absolute from sign-in, survives restarts and does not slide with activity. Logout revokes the current session, and password changes revoke all sessions. Only session-token hashes are saved. The legacy `/account/password` GET redirects to Settings; existing password form submissions remain supported.
 
 ## Continuing discovery, exclusions and lookup failures
 
@@ -280,7 +280,7 @@ The Failed check-status filter includes unresolved errors already queued for ret
 
 ## Chart provenance, definitions and local time
 
-**Tidal checks completed** separates verified Tidal checks, legacy recorded checks and estimated historical dates. Verified bars count completed attempts, including cache-served catalog checks and failed Tidal attempts; HTTP request counts remain separate. Known Lidarr-only failures are excluded from this chart. A recorded historical timestamp alone does not establish Tidal activity, so pre-provenance events remain legacy. The daily album summary still counts distinct albums and explicitly includes legacy/estimated history. Periods without verified-source observation coverage are shaded rather than interpreted as zero Tidal traffic.
+**Tidal checks completed** separates verified Tidal checks, manual Tidal checks, legacy evidence and estimated dates. Verified bars count completed attempts, including cache-served catalog checks and failed Tidal attempts; HTTP request counts remain separate. Known Lidarr-only failures are excluded from this chart. A recorded historical timestamp alone does not establish Tidal activity, so pre-provenance events remain legacy. The daily album summary still counts distinct albums and explicitly includes legacy/estimated history. Periods without verified-source observation coverage are shaded rather than interpreted as zero Tidal traffic.
 
 **Albums without a recorded discovery check** preserves snapshots with versioned definitions: version 1 means no recorded attempt, version 2 means no successful lookup, and version 0 means unknown historical definition. Historical counts are never recalculated from today's data. Unknown definitions are gaps; buckets mixing definitions omit their backlog value and change, and no delta or connection crosses a definition boundary. A vertical annotation records the approximate prior deployment boundary when verified evidence exists. If its time is unavailable, the UI explicitly says so.
 
@@ -288,11 +288,11 @@ Chart cards share title, description/legend and plot rows on desktop, aligning p
 
 ## Plans and completed History
 
-Navigation is ordered Status, Candidates, Plans, History, Library, Settings. Plans shows active work and unfinished selections only. Plan actions are always visible and use matching button styles in this order: Open plan, Edit, Abandon plan, Archive plan. The old Plans Active/Archived and abandoned links and More actions dropdown are removed; legacy /plans?view=history links redirect to History.
+Use **Upgrades → All albums** for saved candidates and **System health** for progress. **Find an album** and **Browse library** provide separate search and browsing views. Open **Watchlist** for pending requests and **History** for past outcomes.
 
 History shows completed real outcomes once: Imported, Rejected, Failed, or Archived with no action. Pending decisions and uncertain/running operations remain on Plans, without Awaiting decision rows in History. Simulation records are omitted from this page but retained in the database. Archives without a download still produce an Archived with no action row for each included album.
 
-Delete history row removes only that visible entry through a persistent tombstone. It does not delete plans, attempts, decisions, files or verification evidence, and it cannot reset discovery rejection suppression or enable duplicate imports. Internal prior-attempt queries continue to use the retained records. New outcomes remain separate history entries.
+**Hide from history** removes only that visible entry through a persistent tombstone. It does not delete plans, attempts, decisions, files or verification evidence, and it cannot reset discovery rejection suppression or enable duplicate imports. Internal prior-attempt queries continue to use the retained records. New outcomes remain separate history entries.
 
 Abandon cancels genuinely unstarted work and removes unfinished/failed work from visible History as an undo. Completed imports and rejections remain recorded; abandonment does not reverse external operations. Archive closes unfinished work as Archived with no action while preserving final outcomes. Both actions reject in-flight or uncertain downloads/imports until reconciled. No lifecycle action deletes staged audio; existing scoped cleanup remains tied to explicit import/reject decisions. Dates display in US Eastern time.
 

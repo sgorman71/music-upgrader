@@ -10,7 +10,9 @@ This derivative Tidarr build addresses a historical authentication profile that 
 
 The build pins upstream patch `d8a9e7703ccc4cbae35cf848075192e17ed3a363` and Tidarr source `92ca49ef19b6af7fc40ee616bd563c14d8902cac`. The adaptation preserves error-classification imports, UTF-8 subprocess locale and package scripts. These are build inputs, not a claim about the latest upstream release.
 
-`docker/tidarr-hires.Dockerfile` builds the patched frontend/backend over a digest-pinned runtime. Tiddl remains 3.4.4; build dependencies use the upstream lock and pnpm 10.28.2. `scripts/build-tidarr-hires.py` prepares source, runs upstream authentication tests and builds through Portainer. Run its `--help` for explicit connection options; it does not deploy.
+[build-tidarr-hires.py](../scripts/build-tidarr-hires.py) downloads the pinned source and patch from GitHub. The example below prepares them in a temporary directory and discards it on exit. It requires network access and skips the Portainer build.
+
+During a full build, the [Dockerfile](../docker/tidarr-hires.Dockerfile) installs dependencies from the frozen upstream lockfile, compiles and runs the Tidal PKCE test, then builds the backend and frontend on the pinned image. The helper does not deploy the image.
 
 ```sh
 .venv/bin/python scripts/build-tidarr-hires.py --prepare-only

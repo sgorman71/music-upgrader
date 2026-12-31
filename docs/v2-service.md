@@ -12,9 +12,11 @@ With `--no-password`, anyone who can reach the portal can change decisions and s
 
 ### Library and album links
 
-Album headers open **View in Lidarr** and **Search in Tidarr** in new tabs. The Lidarr origin must be reachable from the browser. Older records without a saved MusicBrainz release group ID use one read from Lidarr when clicked. Removed records disable the Lidarr shortcut. Configure `--tidarr-search` with a `{query}` placeholder for the artist and album title. Direct edition links remain separate.
+Album shortcuts open in new tabs. **View in Lidarr** requires `--enable-sync`. The Lidarr origin must be reachable from the browser. Older records without a saved MusicBrainz release group ID use one read from Lidarr when clicked. Removed records disable the Lidarr shortcut. Configure `--tidarr-search` with a `{query}` placeholder for the artist and album title. Set `--tidarr-edition` with `{id}` for direct edition links. Without it, the portal falls back to the configured search or reports that the link is unavailable.
 
 Library hides records removed from the Lidarr inventory of albums with files. Old links retain the last known quality and history. The Library filter shows only outcomes with results across all pages of your current artist or album search. **All Outcomes** is always available. **Comparison Pending** includes first checks, incomplete searches and missing edition details. The tooltip explains which applies. **Missing from Tidarr** means a completed search yielded no matching edition. Check the tooltip or open the album for the reason and recheck status. Eligibility times are the earliest scheduled opportunity. Tidarr limits and other queued albums can delay the check.
+
+![Library search and outcome filters above albums with upgrade, review and missing results](images/library.png)
 
 Library separates **Lidarr Track Coverage Incomplete** (missing track records, counts or file links) from **Lidarr Quality Unknown** (missing or unsupported file properties). The format beside the title describes the files on record. Discovery refreshes unverified imported albums from Lidarr even when the Tidarr budget is exhausted. Verified 24-bit FLAC albums skip catalog checks.
 
@@ -26,7 +28,7 @@ Album lists show up to 15 results per page. Enter a page number and press Enter 
 
 Upgrades compares your files with catalog quality. Open the edition in Tidarr to download it, or keep your current copy to hide that offer. A click never confirms an import. After Lidarr reports a library change, discovery reevaluates file quality. Verified 24-bit FLAC albums skip catalog work.
 
-After Lidarr imports a replacement, select **Verify Upgrade** beside **Open edition in Tidarr** on Upgrades or the album page. This reads the current Lidarr album, tracks and files directly without a Tidarr search.
+**Verify Upgrade** requires `--enable-sync`. Pausing the queue still allows this direct Lidarr check, subject to Lidarr backoff. After Lidarr imports a replacement, select **Verify Upgrade** beside **Open edition in Tidarr** on Upgrades or the album page. This reads the current Lidarr album, tracks and files directly without a Tidarr search.
 
 - The replacement can have a different track count. For an accepted edition, the imported titles must cover that edition exactly, with a distinct file for each track. Additional tracks on the monitored Lidarr release without files appear as omissions in the verification warning and decision history. Automatic offers still require complete Lidarr coverage.
 - Complete 24-bit FLAC replacements reach Max Quality Obtained. Moving from lossy files to 16-bit FLAC or increasing the sample rate at the same FLAC bit depth schedules another check in 30–60 days. For a sample rate upgrade, every new file must exceed the highest previous rate.
@@ -38,7 +40,13 @@ If Lidarr still shows the old quality, mixed files or missing details, the offer
 
 **Review → Confirm Matches** shows recording ambiguities with a possible quality gain. A partial edition with a quality gain requires explicit confirmation before it appears in Upgrades. It must match the album or have consistent artist credits and pair at least four tracks covering at least two thirds of the library tracks. Unpaired titles may reflect different names, so compare both lists. When a bonus disc repeats a title as a labeled alternate take, a unique studio track can pair if its duration agrees within three seconds. Ambiguous duplicates remain unpaired.
 
+![Confirm Matches queue with proposed editions and unpaired track warnings](images/confirm.png)
+
 Album details compare your quality and track count with the Tidarr edition. Hi-Res indicates a possible 24-bit upgrade. Standard lossless alone does not confirm 24-bit audio.
+
+In this offline example, the Hi-Res edition pairs with three of four library tracks. Expand **Compare tracks** to identify the missing track before choosing an action.
+
+![Album review showing four library tracks, three paired tracks and the choices to accept, reject or defer the edition](images/partial-edition-review.png)
 
 - **Use Tidarr Edition** confirms the match even if the edition lacks bonus tracks. Check the missing tracks first. Quality eligibility is independent and files stay untouched.
 - **Keep Mine & Defer** clears the current review and schedules a new check in 30–60 days. Album details show the date.
@@ -58,6 +66,8 @@ The homepage includes completed manual matches and manual no-match decisions in 
 
 When Tidarr marks tracks unavailable or unready to stream, album details list the affected titles. Even a full title match cannot qualify that edition for an upgrade while those tracks are unavailable. Settings shows provider usage and delays. The default limits are cumulative across restarts. Pause and resume never replenish them. Only enable the optional `--rolling-24h` flag with separately approved recurring allowances. Only Tidarr has a request budget. Lidarr counts are informational. Existing charges carry over conservatively. Cached evidence can keep the interface useful while work is paused. Use the portal controls instead of an external writer against live SQLite.
 
+![Settings showing the Dark theme, paused discovery and the rolling Tidarr request budget](images/settings.png)
+
 ## Build and start
 
 Use the existing locked Python environment for tests. From a clean repository revision run the commands below. The ordinary Dockerfile still targets the legacy coordinator.
@@ -70,7 +80,7 @@ docker build -f Dockerfile.v2 -t "music-upgrader-v2:$(git rev-parse --short=12 H
 
 Copy the [v2 stack example](v2.portainer.yaml) into private deployment configuration. Select the tested image, create a new private state directory owned by the container user and mount owner-readable admin password hash and session secret files. Use the effective password hash, including any existing override. Require at least 32 characters for the session secret. The [bootstrap instructions](deployment.md#prepare-state-and-credentials) describe secret creation. Keep provider keys out of arguments. Use trusted private access. Set the bind address and trusted host together, and enable --secure-cookie behind HTTPS. Never expose plain HTTP to the public internet.
 
-The default entry point is python -m music_upgrader.v2_runtime. It opens /state/discovery.sqlite on local storage in WAL mode and takes an exclusive process lock. Keep the database and its sidecars together. Use SQLite backup or stop the application and verify a complete checkpoint before copying a single file. Never run the database over a network share. It replays missing decision versions before serving the library. Health checks use /healthz and /readyz. Login at /login. After a restart, sign in again. The separate [offline preview](offline-benchmark.md) stays local and unauthenticated.
+The default entry point is python -m music_upgrader.v2_runtime. It opens /state/discovery.sqlite on local storage in WAL mode and takes an exclusive process lock. Keep the database and its sidecars together. Use SQLite backup or stop the application and verify a complete checkpoint before copying a single file. Never run the database over a network share. It replays missing decision versions before serving the library. Health checks use /healthz and /readyz. Sign in at `/login`. Sessions expire 12 hours after sign-in or when the process restarts. Activity does not extend the session. The separate [offline preview](offline-benchmark.md) stays local and unauthenticated.
 
 ## Enable read-only discovery
 
@@ -84,7 +94,7 @@ One worker checks Lidarr inventory every six hours and queues albums with files.
 
 Each meaningful automatic or manual comparison gets an independently randomized 30–60 day deadline saved in SQLite. This includes completed negative searches and usable partial editions. The first rollout staggers existing V2 results once from their original check time. At startup, V2 retires active watches and keeps each album’s routine discovery deadline and request history.
 
-Technical failures without a usable comparison retry after one hour, then daily from the third consecutive failure. The importer preserves the discovery cadence, historical watch preferences, provider cooldown and per-album retry dates. Settings shows the effective limits when sync is enabled.
+Technical failures without a usable comparison retry after one hour, then daily from the third consecutive failure at the same step. A failure at a different step starts a new count. The importer preserves the discovery cadence, historical watch preferences, provider cooldown and per-album retry dates. Settings shows the effective limits when sync is enabled.
 
 Projected library evidence is cached for 15 minutes, catalog data for one hour. Calls are serialized. Lidarr reads run sequentially without a fixed delay or quota. During Tidarr waits, due library work is prepared and saved for later catalog checks. Changes to library fingerprints invalidate prepared data. Tidarr spacing and batch waits persist across restarts. A verified all-24-bit FLAC album skips Tidarr. A missing or inconsistent baseline needs Lidarr reconciliation.
 
@@ -109,7 +119,9 @@ PYTHONPATH=src python3 scripts/rehearse-migration.py --detached-v1 inbox/v1.sqli
 
 Open an active album and expand **Manual Match**. Paste a Tidal album link (with or without an artist slug), an album link from your configured Tidarr instance, or a numeric ID. Select **Submit match**. You can move on immediately. The Library shows **Comparison Pending** while the worker checks the edition under the usual Tidarr limits. Clear matches are pinned automatically, including editions with extra tracks. Quality is assessed separately. Only eligible improvements appear in Upgrades. Nothing downloads.
 
-Open **Review** for exceptions such as missing tracks, conflicting recordings or credits, unavailable editions, uncertain quality or failed lookups. Retry failed lookups or check the warnings before selecting **Use Tidarr Edition**. Missing tracks may leave gaps. **No match found** records your finding until the next automatic comparison and leaves routine discovery enabled. **Undo · Return to automatic** clears the manual decision and queues routine discovery. On the ordinary album form, **Leave automatic** exits without recording a negative finding. In a manual follow-up it dismisses the outstanding review.
+Open **Review** for exceptions such as missing tracks, conflicting recordings or credits, unavailable editions, uncertain quality or failed lookups. On the album page, choose **Refresh comparison** to check a queued lookup, **Retry comparison** after a failure or **Cancel comparison** to discard a pending preview. Check the warnings before selecting **Use Tidarr Edition**. Missing tracks may leave gaps. **No match found** records your finding until the next automatic comparison and leaves routine discovery enabled. **Undo · Return to automatic** clears the manual decision and queues routine discovery. On the ordinary album form, **Leave automatic** exits without recording a negative finding. In a manual follow-up it dismisses the outstanding review.
+
+![Manual Comparisons with a failed lookup and a Retry comparison link](images/manual.png)
 
 ## Guided matching
 
@@ -119,6 +131,8 @@ The missing queue requires a completed V2 search with no match, tied to the curr
 - **Submit Match & Next** queues a comparison and advances immediately. Check Manual Comparisons for exceptions.
 - **No Match Found & Next** records a completed manual search and keeps routine checks enabled. Unchanged evidence will not reopen the same task.
 - **Skip** defers the album for 30–60 days without recording a negative finding.
+
+![Find Missing Albums showing the album, match input and options to submit, record no match or skip](images/matching.png)
 
 Give a browser agent with access to the portal and Tidarr the link from **Open guided matching for an agent** at `/review/missing?agent=1`. The instructions stay open as it advances. A suggested prompt follows.
 
