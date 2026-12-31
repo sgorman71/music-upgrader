@@ -76,7 +76,7 @@ jobs:
             test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$REVISION"
             test "$(docker image inspect -f '{{.Id}}' "$tag")" = "$(docker image inspect -f '{{.Id}}' "candidate-test:$REVISION")"
           else
-            grep -Eqi 'not found|manifest unknown|name unknown' "$RUNNER_TEMP/inspect.err"
+            python scripts/verify_package.py
             docker tag "candidate-test:$REVISION" "$tag"
             docker push "$tag"
           fi
