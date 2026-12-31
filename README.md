@@ -1,5 +1,7 @@
 # Music Upgrader
 
+[![CI](https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml/badge.svg)](https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml)
+
 Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It shows where you might gain quality, which tracks differ and which matches need a decision. You choose what to download in Tidarr and import through Lidarr. Music Upgrader saves decisions and verifies the result against Lidarr.
 
 ## Start here
