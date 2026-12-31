@@ -1,5 +1,7 @@
 # Music Upgrader
 
+**v2.0.0-beta.1** · Python package `2.0.0b1` · [GPL-2.0-or-later](LICENSE)
+
 [![CI](https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml/badge.svg)](https://github.com/sgorman71/music-upgrader/actions/workflows/ci.yml)
 
 Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It shows where you might gain quality, which tracks differ and which matches need a decision. You choose what to download in Tidarr and import through Lidarr. Music Upgrader saves decisions and verifies the result against Lidarr.
@@ -69,3 +71,9 @@ The smoke scripts exercise the legacy coordinator. The full suite also covers V2
 ## Legacy coordinator
 
 The default [Dockerfile](Dockerfile), package entry point and HTTP CLI target V1. Existing installations can use the [V1 operator walkthrough](docs/operations.md#v1-operator-walkthrough) and [V1 configuration reference](docs/configuration.md#legacy-v1-configuration). V1 planning, acquisition and import endpoints are absent from V2.
+
+## License and distribution
+
+[Music Upgrader](NOTICE) is free software under the [GNU GPL version 2 or later](LICENSE). The V1 coordinator uses Mutagen 1.48.1 for metadata. The V2 image omits Mutagen and FFmpeg. Both images include the project license and notice under `/app`.
+
+Before distributing an image, preserve third-party notices and provide corresponding source and build instructions for the exact revision being distributed. Check the licenses of the actual base image, system packages, codecs and bundled assets separately. A link to the current main branch alone does not establish the source for an older build.

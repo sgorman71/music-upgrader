@@ -17,6 +17,7 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sourc
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY LICENSE NOTICE /app/
 COPY requirements.lock /app/requirements.lock
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock \

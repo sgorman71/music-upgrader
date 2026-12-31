@@ -28,6 +28,12 @@ def image_tag(revision, *, v2=False):
 def source_context(revision, cwd=None, *, v2=False):
     paths = V2_CONTEXT if v2 else CONTEXT_PATHS
     image_tag(revision)
+    # Older revisions predate the license files and must remain buildable.
+    notices = subprocess.check_output(
+        ["git", "ls-tree", "--name-only", revision, "--", "LICENSE", "NOTICE"],
+        cwd=cwd, text=True,
+    ).splitlines()
+    paths = (*paths, *notices)
     return subprocess.check_output(["git", "archive", "--format=tar", revision, *paths], cwd=cwd)
 
 def consume_build(response):

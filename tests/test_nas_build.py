@@ -37,6 +37,14 @@ class NasBuildTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(archive)) as context:
                 self.assertIn("Dockerfile.v2", context.getnames())
                 self.assertNotIn("migrations/001.sql", context.getnames())
+            for name in ("LICENSE", "NOTICE"):
+                (root / name).write_text("example")
+            git("add", "LICENSE", "NOTICE")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "notices")
+            for v2 in (True, False):
+                data = nas.source_context(git("rev-parse", "HEAD"), cwd=root, v2=v2)
+                with tarfile.open(fileobj=io.BytesIO(data)) as context:
+                    self.assertTrue({"LICENSE", "NOTICE"}.issubset(context.getnames()))
             self.assertEqual(nas.image_tag(revision, v2=True), "music-upgrader-v2:" + revision[:12])
             self.assertEqual(nas.image_tag(revision), "music-upgrader:" + revision[:12])
 

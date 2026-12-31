@@ -3,6 +3,8 @@
 !Dockerfile
 !.dockerignore
 !requirements.lock
+!LICENSE
+!NOTICE
 !src/
 src/**
 !src/music_upgrader/

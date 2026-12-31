@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**v2.0.0-beta.1** is the development baseline. The Python package uses the equivalent `2.0.0b1` spelling.
+
 ### Changed
 
 - Group routine Python, Docker and GitHub Actions updates by ecosystem each month (`983fd35`).
