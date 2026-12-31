@@ -1,4 +1,6 @@
-# Offline matching and discovery
+# V2 offline matching and discovery
+
+Use this guide to reproduce decisions from saved evidence. For a persistent service with scheduled checks, follow the [V2 deployment guide](deployment.md#deploy-v2). Replay totals count observations, while the portal applies current decisions to the latest eligible records.
 
 Use a sanitized benchmark ZIP with its original scorecard. Keep the ZIP and results private. Run from the repository root in the project's existing Python environment.
 
@@ -12,13 +14,14 @@ The runner blocks Python socket operations and reads members directly from the a
 - **discovery.csv** applies the library screen before matching. It uses current archived file records with saved track associations. The runner requires an explicit completed search and all reported candidate IDs before treating a list as complete. A saved summary does not establish track correspondence. Neither a missing list nor an inconclusive result establishes catalog absence.
 - **summary.json** reports counts, not accuracy. Prior calibration, hand-selected edition reviews and cross-date joins are development evidence. Measure precision and recall separately on independently labeled data.
 
-The pure engine in [offline_discovery.py](../src/music_upgrader/offline_discovery.py) separates library eligibility, candidate scoring, album identity, track compatibility and catalog quality. Use eligibility before obtaining candidates. A caller can pass a lazy iterable to discover. Use compare for an isolated pair, even for a library album already at the ceiling. The isolated v2 portal uses these decisions. Production v1 workers do not import this module.
+The pure engine in [offline_discovery.py](../src/music_upgrader/offline_discovery.py) separates library eligibility, candidate scoring, album identity, track compatibility and catalog quality. Use eligibility before obtaining candidates. A caller can pass a lazy iterable to discover. Use compare for an isolated pair, even for a library album already at the ceiling. The V2 service and local preview share these decisions. V1 workers use a separate matcher.
 
 ## Isolated discovery store
 
 Use a trusted, sanitized single-territory archive and a local directory restricted to the owner. Run from the v2 worktree. Choose the territory of the archived evidence. Do not point these commands at the live coordinator, a mounted service directory or the v1 workflow database.
 
 ```sh
+umask 077
 mkdir -p inbox
 export PYTHONPATH=src
 python3 scripts/offline-discovery.py --db inbox/evidence.sqlite load inbox/sanitized-benchmark.zip --territory US
@@ -55,9 +58,8 @@ Catalog metadata cannot establish the delivered bit depth or sample rate.
 
 Older archives lack the tag field. Legacy `HI_RES_LOSSLESS` labels remain usable.
 For comparison with prior runs, a legacy standard-resolution match with only
-`LOSSLESS` keeps its historical `no_upgrade` status. The reason
-`hires_unverified` and portal label “Matched · Hi-Res unverified” distinguish
-these from checked standard editions. A fresh catalog observation is needed
+`LOSSLESS` keeps its historical `no_upgrade` status. The saved reason
+`hires_unverified` distinguishes these from checked standard editions. A fresh catalog observation is needed
 before concluding that Hi-Res is absent.
 
 ### Replay contract
@@ -77,21 +79,21 @@ before concluding that Hi-Res is absent.
 - Unchanged evidence and rules reuse the existing decision. Changed evidence creates a separate snapshot. A fingerprint of the engine, matching, policy and storage source files versions decisions. Running replay after a change adds decisions without overwriting old ones. Pass the previous version string using `inspect SNAPSHOT_ID --version VERSION` for a historical result.
 - Replay processes all stored snapshots, including historical ones. Its totals count observations. Load totals describe that input batch. Neither operation starts a scheduler or contacts Lidarr or Tidarr.
 
-Storage preserves what the archive contains. A completed historical search with an abbreviated list is still incomplete for replay. This offline experiment does not reconstruct missing candidates, refresh the catalog or submit watchlist requests.
+Storage preserves what the archive contains. A completed historical search with an abbreviated list is still incomplete for replay. Replay cannot reconstruct missing candidates or refresh the catalog.
 
 ## Local discovery portal
 
-Use the existing Python environment with the locked dependencies. Stop writers before copying a closed v2 evidence database. Choose a new private destination. Keep this working copy for watch history and never replace it with a fresh export.
+Use the database from [Isolated discovery store](#isolated-discovery-store) after the loader exits. For any other database, use a consistent offline backup first. Create a fresh working directory so a previous preview cannot be overwritten.
 
 ```sh
 umask 077
-cp -n ../inbox/phase-three/evidence.sqlite ../inbox/phase-four-portal.sqlite
-PYTHONPATH=src python3 scripts/offline-portal.py --db ../inbox/phase-four-portal.sqlite
+preview_dir=$(mktemp -d inbox/preview-XXXXXX) &&
+  cp inbox/evidence.sqlite "$preview_dir/preview.sqlite" &&
+  PYTHONPATH=src python3 scripts/offline-portal.py --db "$preview_dir/preview.sqlite"
 ```
 
-Open http://127.0.0.1:8794 on your own computer. Stop with Ctrl+C. The preview binds to loopback, blocks outbound connections and accepts only local host names. Use it on a trusted single-user machine. Do not expose it through a proxy.
+Open [the local preview](http://127.0.0.1:8794) on a trusted single-user computer. Stop with Ctrl+C. The preview has no login. Keep it on loopback and do not proxy it.
 
-- Upgrades shows potential improvements from catalog labels. Library shows the latest decision in each territory. Review track pairings and version warnings on an album page.
-- Watch an album without submitting anything. After a completed unsuccessful search you may separately confirm an external request. Stopping a watch retains its history.
-- To update saved evidence, stop the preview, load another approved sanitized archive into the working copy using the offline loader and restart. Startup reconciles watches. New availability appears once even if quality stays the same. A seven-day interval and shared cooldown determine due work offline. No timer contacts a provider. The 24-bit ceiling pauses checks.
-- Settings stores the appearance preference in a local browser cookie. Optional startup flags `--tidarr-edition` and `--tidarr-search` take trusted HTTP(S) URL templates containing `{id}` or `{query}`. Configure only supported routes without credentials. The edition link takes precedence. Following a configured link leaves the preview and may initiate a lookup. Leave both flags unset for offline work.
+- Inspect the latest Library results, track pairings and version warnings. Local choices affect the working copy. The preview has no worker to complete queued comparisons.
+- The preview process blocks outbound connections. A browser following external links can still contact other services. Leave optional `--tidarr-edition` and `--tidarr-search` templates unset and avoid external links during offline review.
+- For a new comparison, load approved evidence, replay it and launch a fresh preview. Never replace production state with a preview copy.

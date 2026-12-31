@@ -1,5 +1,31 @@
 # Architecture
 
+## V2 data flow
+
+```mermaid
+flowchart LR
+    L[Lidarr inventory] --> W[Discovery worker]
+    T[Tidarr catalog] --> W
+    W --> S[(Discovery SQLite)]
+    S --> P[Portal]
+    P -->|Decisions and settings| S
+    P -->|Verify Upgrade| L
+```
+
+[The runtime](../src/music_upgrader/v2_runtime.py) serves the portal and optionally starts one [sync worker](../src/music_upgrader/v2_sync.py). Provider access is read-only. The worker writes local jobs, request charges, evidence and deadlines. Browser links open external services under the user's control.
+
+1. **Establish the baseline.** Lidarr supplies tracks, file associations, codecs, bit depths and sample rates. Missing file links and unknown quality have different recovery paths. A complete 24-bit FLAC baseline needs no catalog comparison.
+2. **Compare editions.** The [matcher](../src/music_upgrader/offline_discovery.py) assesses identity, recording versions, track alignment and catalog quality separately. A matching title alone cannot establish an upgrade.
+3. **Save evidence.** The [store](../src/music_upgrader/offline_store.py) retains snapshots and candidate metadata. A versioned decision can be recomputed from saved evidence without repeating the search.
+4. **Apply choices.** The [choice rules](../src/music_upgrader/offline_choices.py) evaluate the latest evidence and owner decisions before pagination. A raw review result may have no actionable improvement. Mixed-quality libraries need evidence of a gain without sacrificing quality on other paired tracks.
+5. **Verify a replacement.** The portal reads Lidarr again. Accepted editions can have different track lists. Omitted library tracks remain visible as warnings. See [verification criteria](v2-service.md#daily-use).
+
+A manual preview is separate from the last saved result. A queued preview temporarily takes precedence in the UI. An exception needs a decision, while a clear match can complete automatically. Request history survives retirement of the Watchlist. [Scheduling](v2-service.md#enable-read-only-discovery) now uses ordinary discovery deadlines.
+
+## Legacy V1 architecture
+
+The remaining sections apply only to the V1 coordinator.
+
 ```mermaid
 flowchart LR
     Browser[Browser] --> API[Python / Flask + Waitress]

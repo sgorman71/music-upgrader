@@ -1,5 +1,25 @@
 # Troubleshooting
 
+## V2 symptoms
+
+| Symptom | What to check |
+| --- | --- |
+| Portal loads but discovery is idle | Check Settings for a paused queue, authentication failure, batch wait or exhausted budget. A new queue starts paused. The example stack omits live sync. |
+| Sign-in fails after a restart | Sign in again. Check the mounted hash, any state-directory override and the trusted browser host. Secure cookies require HTTPS. |
+| Comparison Pending | Open the album for the reason. A first check, an incomplete search or a queued manual edition can all appear here. Check Manual Comparisons for follow-up work. |
+| Missing from Tidarr but absent from Find Missing Albums | The guided queue needs a completed V2 no-match result against the current inventory. Imported, deferred, already handled or pending records can be absent. Try [Manual Match](v2-service.md#manual-match) on the album. |
+| Accepted edition absent from Upgrades | Compare the actual tiers and track availability. Confirming a recording cannot establish a quality gain. A mixed library requires per-track evidence. |
+| Lidarr shows FLAC but verification still fails | Check the imported release, track titles, distinct file links, bit depths and sample rates. An accepted edition needs all of its tracks. Wait for Lidarr to finish the import and choose **Retry verification**. The offer remains saved if verification fails. |
+| Incomplete Lidarr coverage or unknown quality | Check track-to-file associations for coverage issues and file metadata for quality issues. Correct the source in Lidarr. A catalog search cannot repair the baseline. |
+| Request form opens blank | Check the country selection and dependent fields on Airtable. Verify the artist, title and year before submitting externally. Opening the link leaves the queue unchanged. |
+| Next check date has passed | The date marks eligibility. Earlier work, request spacing and provider cooldowns can delay execution. Restarting does not reset the allowance. |
+
+For support, capture the displayed status, time zone, image tag and sanitized counts. Omit credentials, private album exports and full request URLs. See [recovery](operations.md#v2-backup-and-recovery) for state problems.
+
+## Legacy V1 troubleshooting
+
+The remaining sections apply only to the V1 coordinator.
+
 | Symptom | Meaning and next step |
 | --- | --- |
 | Sign-in required after an update | Unexpired browser sessions normally survive restarts. Sessions expire at their configured deadline; a password change revokes all browser sessions. Sign in again using the current admin credential. |

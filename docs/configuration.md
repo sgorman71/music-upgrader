@@ -1,5 +1,35 @@
 # Configuration and CLI
 
+## V2 runtime options
+
+Run `PYTHONPATH=src python3 -m music_upgrader.v2_runtime --help` in the activated project environment. Pass options to the image through the stack's `command` list. Protect mounted files with owner-only permissions. The service reads credentials from files and does not load a developer environment file.
+
+| Options | Behavior |
+| --- | --- |
+| `--database` | Defaults to `/state/discovery.sqlite`. Mount its parent directory writable for the lock and SQLite sidecars. |
+| `--host`, `--port` | Listen on `0.0.0.0` and port `8787` inside the container. The example host port is 8788. The image health check expects internal port 8787. |
+| `--trusted-host` | Repeat for additional browser hostnames. Localhost and 127.0.0.1 are included. Restrict network access separately. |
+| `--admin-password-hash-file`, `--session-secret-file` | Defaults are `/run/secrets/admin-password-hash` and `/run/secrets/session-secret`. The latter requires at least 32 characters even in password-free mode. |
+| `--secure-cookie`, `--no-password` | Enable secure cookies behind HTTPS. The separate password bypass gives every reachable client management access. See [private access](v2-service.md#password-free-private-access). |
+| `--enable-sync` | Starts the worker. Omit for a portal without live sync. A previously saved resume decision persists. |
+| `--lidarr-url`, `--tidarr-url` | Required for sync. Supply service origins without credentials or paths. |
+| `--lidarr-api-key-file`, `--tidarr-api-key-file` | Sync requires the Lidarr key. Supply the Tidarr key when its installation requires one. |
+| `--territory` | Defaults to US. Match the territory used for saved evidence. |
+| `--tidarr-search`, `--tidarr-edition` | Optional browser URL templates with `{query}` and `{id}`, respectively. Use trusted destinations without credentials. |
+| `--tidarr-limit`, `--rolling-24h` | Sync requires a positive limit. The default is zero. Counts are cumulative unless rolling accounting is enabled. |
+| `--manual-reserve` | Defaults to zero. A positive reserve requires rolling accounting and must be smaller than the total. |
+| `--lidarr-limit` | Accepted for compatibility and ignored. Lidarr reads are counted separately. |
+
+## V2 request accounting
+
+With the approved rolling policy of **1,500 requests**, background work can consume at most **1,400**. The remaining **100** are reserved for manual comparisons. Manual comparisons can also use unused background capacity. Every attempt shares the same overall cap. The reserve adds no extra requests and does not bypass spacing, batch waits or cooldowns.
+
+These are deployment settings. The [example stack](v2.portainer.yaml) leaves sync disabled. Check [discovery scheduling](v2-service.md#enable-read-only-discovery) before updating an existing installation.
+
+## Legacy V1 configuration
+
+The remaining sections apply only to the V1 coordinator.
+
 Configuration uses flags, not environment variables or `.env`. Credentials are owner-only regular files, stored outside Git/build contexts and mounted read-only in the container. Session secrets and CLI tokens must contain at least 32 characters. Use `scripts/provision-local-secrets.py` for interactive local provisioning; never print or commit the generated files.
 
 ## Server flags

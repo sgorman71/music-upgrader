@@ -1,5 +1,28 @@
 # Deployment guide
 
+## Deploy V2
+
+Use a Linux Docker engine with Compose or Portainer. Start from a clean, tested commit and the [V2 stack example](v2.portainer.yaml). The ordinary Dockerfile builds the legacy service.
+
+1. Follow [Build and start](v2-service.md#build-and-start). Make the tagged image available to the target engine and replace the example image tag in a private copy of the stack.
+2. Prepare a private local state directory writable by UID/GID 10001 for the default build. Mount the password hash and session secret read-only with owner-only permissions readable by that user. See [secret provisioning](#prepare-state-and-credentials) for the shared helper. V2 uses no CLI token, staging directory or media mount.
+3. Keep the loopback mapping for a local trial. For private network access, update the published address and trusted hostname together. Use HTTPS and secure cookies for a TLS deployment.
+4. Start with sync disabled. Check readiness, sign in and inspect Library. An empty new database has no albums until inventory runs. For migration, follow [Transfer and switch](v2-service.md#transfer-and-switch) before connecting providers.
+5. Configure [provider access and request limits](configuration.md#v2-runtime-options) only when authorized. Resume a new queue in Settings. Check the first completed comparison, then confirm that counters and deadlines survive a restart.
+
+For the example loopback mapping, run these checks on the Docker host.
+
+```sh
+curl -fsS http://127.0.0.1:8788/healthz
+curl -fsS http://127.0.0.1:8788/readyz
+```
+
+Readiness checks the configured worker thread. Provider authentication, budget and inventory progress need separate checks in Settings. See [V2 recovery](operations.md#v2-backup-and-recovery) before replacing an existing image.
+
+## Legacy V1 deployment
+
+The remaining sections apply only to the V1 coordinator.
+
 ## Requirements
 
 Use a Linux Docker engine and Docker Compose v2, or Portainer managing that engine. Build on the target architecture; the template does not force one. The image includes Python, FFmpeg and locked dependencies. No Node runtime, registry account or frontend build is required on the deployment host.
