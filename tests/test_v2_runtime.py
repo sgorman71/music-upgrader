@@ -25,7 +25,7 @@ class RuntimeTests(unittest.TestCase):
                              session_secret=secrets.token_urlsafe(48))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Network')))
 
-    def verification(self, lossy=False, accepted=False):
+    def verification(self, lossy=False, accepted=False, manual=False, multiple=False):
         from music_upgrader.v2_sync import SyncConfig
         from test_v2_sync import fixtures
         config = SyncConfig('https://library.invalid', 'https://catalog.invalid', 'fixture',
@@ -43,7 +43,8 @@ class RuntimeTests(unittest.TestCase):
                 lib['files'].append(dict(lib['files'][0], id=n+5))
                 if title != 'Bonus':
                     edition['tracks'].append(dict(edition['tracks'][0], title=title, number=n))
-        sid = store.ingest(lib, [edition],
+        editions = [edition, candidate(10)] if multiple else [edition]
+        sid = store.ingest(lib, editions, manual='confirmed' if manual else None,
                            territory='US', search_complete=True)['snapshot_id']
         if accepted:
             from music_upgrader.offline_choices import choose, choices
@@ -53,6 +54,7 @@ class RuntimeTests(unittest.TestCase):
         db.execute("INSERT INTO sync_jobs(album_id,territory,snapshot) VALUES (1,'US',?)", (sid,))
         lidarr = self.enterContext(patch('music_upgrader.v2_runtime.LidarrClient')).return_value
         f = fixtures(16 if lossy else 24)
+        lidarr.albums.return_value = []
         lidarr.album.return_value = f['/api/v1/album/1']
         lidarr.tracks.return_value = f['/api/v1/track']
         lidarr.track_files.return_value = f['/api/v1/trackfile']
@@ -60,12 +62,117 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('Verify Upgrade', page)
         self.assertIn('Verify Upgrade', client.get('/album/' + sid).text)
         csrf = re.search('name="csrf" value="(.*?)"', page)[1]
+        revision = re.search('name="revision" value="(.*?)"', page)[1]
         path = '/album/' + sid + '/verify'
         self.assertEqual(client.post(path).status_code, 403)
         lidarr.album.assert_not_called()
         def verify():
-            return client.post(path, data=dict(csrf=csrf), follow_redirects=True).text
+            return client.post(path, data=dict(csrf=csrf, revision=revision), follow_redirects=True).text
         return client, db, lidarr, verify
+
+    def separate_fixture(self, **options):
+        client, db, api, verify = self.verification(**options)
+        source = api.album.return_value
+        alternate = dict(source, id=8, foreignAlbumId='12345678-1234-1234-1234-123456789012')
+        api.albums.return_value = [source, alternate]
+        api.tracks.side_effect = lambda aid: [dict(api.tracks.return_value[0], albumId=aid)]
+        api.track_files.side_effect = lambda aid: [dict(
+            api.track_files.return_value[0], albumId=aid,
+            mediaInfo=dict(audioCodec='FLAC', audioBits='24bit' if aid == 8 else '16bit',
+                           audioSampleRate='96kHz' if aid == 8 else '44.1kHz'))]
+        return client, db, api, verify
+
+    def test_verify_separate_edition(self):
+        client, db, api, verify = self.separate_fixture()
+        page = verify()
+        self.assertIn('Upgrade verified · Separate edition', page)
+        self.assertIn('Original · 16-bit FLAC · 44.1 kHz', page)
+        self.assertIn('Separate edition · 24-bit FLAC · 96 kHz', page)
+        self.assertIn('View verified edition in Lidarr', page)
+        self.assertNotIn('Verify Upgrade', client.get('/').text)
+        self.assertEqual(db.execute('SELECT count(*) FROM snapshots').fetchone(), (1,))
+        self.assertEqual(db.execute('SELECT lidarr_used,tidarr_used FROM sync_state').fetchone(), (6, 0))
+        verify()
+        api.albums.assert_called_once_with(2)
+        self.assertEqual(db.execute('SELECT alternate_id FROM separate_verifications').fetchall(), [(8,)])
+
+    def test_separate_edition_requires_unique_exact_match(self):
+        client, db, api, verify = self.separate_fixture()
+        alt = api.albums.return_value[-1]
+        api.albums.return_value.append(dict(alt, id=10))
+        self.assertIn('unique separate edition', verify())
+        api.albums.return_value.pop()
+        alt['title'] = 'Record (Live)'
+        self.assertIn('Retry verification', verify())
+        alt['title'] = 'Record'
+        api.tracks.return_value[0]['title'] = 'Song (Demo)'
+        self.assertIn('Retry verification', verify())
+        self.assertEqual(db.execute('SELECT count(*) FROM separate_verifications').fetchone(), (0,))
+
+    def test_separate_manual_and_inventory_recheck(self):
+        from threading import Event
+        from music_upgrader.v2_sync import Scheduler, set_paused
+        client, db, api, verify = self.separate_fixture(manual=True)
+        self.assertIn('>Record<', client.get('/library?status=recommend').text)
+        self.assertIn('Separate edition', verify())
+        self.assertNotIn('>Record<', client.get('/library?status=recommend').text)
+        api.all_albums.return_value = api.albums.return_value
+        with EvidenceStore(self.database) as store:
+            config = client.application.config['SYNC_CONFIG']
+            worker = Scheduler(store, config, Event(), clients=(api, None))
+            set_paused(store, False)
+            worker._inventory()
+            self.assertNotIn('Verify Upgrade', client.get('/').text)
+            # Same file count and size. Only the reported bit depth changes.
+            api.track_files.side_effect = lambda aid: [dict(
+                id=4, albumId=aid, mediaInfo=dict(audioCodec='FLAC', audioBits='16bit',
+                                                 audioSampleRate='44.1kHz'))]
+            worker._inventory()
+            self.assertIn('Verify Upgrade', client.get('/').text)
+            self.assertIsNotNone(db.execute('SELECT expired_at FROM separate_verifications').fetchone()[0])
+
+    def test_separate_removal_and_stale_retry(self):
+        from threading import Event
+        from music_upgrader.v2_sync import Scheduler, set_paused
+        client, db, api, verify = self.separate_fixture(multiple=True)
+        self.assertIn('Separate edition', verify())
+        self.assertIn('Verify Upgrade', client.get('/').text)
+        verify()
+        api.albums.assert_called_once()
+        with EvidenceStore(self.database) as store:
+            worker = Scheduler(store, client.application.config['SYNC_CONFIG'], Event(), clients=(api, None))
+            set_paused(store, False)
+            api.all_albums.return_value = [api.album.return_value]
+            worker._inventory()
+            self.assertIsNotNone(db.execute('SELECT expired_at FROM separate_verifications').fetchone()[0])
+
+    def test_separate_accepted_different_tracks_and_duplicate_files(self):
+        client, db, api, verify = self.separate_fixture(accepted=True)
+        alt = api.albums.return_value[-1]
+        alt['statistics'] = dict(trackCount=4, trackFileCount=4)
+        tracks = [dict(api.tracks.return_value[0], albumId=8, id=n, trackNumber=n, title=title,
+                       trackFileId=n) for n, title in enumerate(['Song', 'Mount Pilot', 'Three', 'Four'], 1)]
+        api.tracks.side_effect = lambda aid: tracks if aid == 8 else api.tracks.return_value
+        files = [dict(api.track_files.return_value[0], albumId=8, id=n) for n in range(1, 5)]
+        api.track_files.side_effect = lambda aid: files if aid == 8 else [dict(
+            id=4, albumId=1, mediaInfo=dict(audioCodec='FLAC', audioBits='16bit', audioSampleRate='44.1kHz'))]
+        files[-1]['id'] = 1
+        self.assertIn('Retry verification', verify())
+        files[-1]['id'] = 4
+        self.assertIn('Separate edition', verify())
+
+    def test_separate_version_and_recording_evidence(self):
+        from music_upgrader.v2_sync import _edition_title, _same_tracks, _separate_gain
+        title = _edition_title(dict(title='Record', version='Remixed & Remastered 2021'))
+        self.assertEqual(title, _edition_title(dict(title='Record (remixed and remastered 2021)')))
+        self.assertNotEqual(title, _edition_title(dict(title='Record (Remastered 2021)')))
+        edition = candidate(9)
+        item = edition['tracks'][0]
+        item['isrc'] = 'one'
+        self.assertFalse(_same_tracks(edition, [dict(item, isrc='two')]))
+        self.assertFalse(_same_tracks(edition, [dict(item, duration_ms=200000)]))
+        self.assertFalse(_separate_gain(library(), library(), 'HI_RES_LOSSLESS'))
+        self.assertFalse(_separate_gain(library(24), library(16), 'HI_RES_LOSSLESS'))
 
     def test_verify_replacement_with_new_track_count_and_stale_resubmit(self):
         from music_upgrader.v2_sync import WAIT_FOR_CHANGE

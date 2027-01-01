@@ -203,10 +203,17 @@ def choices(store, data, *, now=None):
             suppressed = True
             history.append(dict(id='snooze', action='skip', tidal_id=None, active=True,
                                 created_at=None, snapshot_id=sid, until_ms=until[0]))
+    verified = {}
+    for event, tid, scope in store._db.execute("""
+            SELECT id,tidal_id,scope FROM separate_verifications
+            WHERE album_id=? AND territory=? AND expired_at IS NULL""",
+            (library['id'], data['territory'])):
+        if scopes.get(tid, {}).get('keep') == scope:
+            verified[tid] = event
     upgrades, reviews = [], []
     for row in candidates:
         tid = row['tidal_id']
-        if kept or suppressed or any((tid, a) in active for a in ('keep', 'skip', 'reject')):
+        if tid in verified or kept or suppressed or any((tid, a) in active for a in ('keep', 'skip', 'reject')):
             continue
         row['accepted'] = (tid, 'accept') in active
         if row['decision'] == 'recommend' or row['accepted']:
@@ -222,8 +229,8 @@ def choices(store, data, *, now=None):
     if upgrade and review and priority(upgrade)[0] <= priority(review)[0]:
         review = None
     revision = _digest((sid, data['decision']['version'], events[0][0] if events else None,
-                        sorted(active), kept, suppressed))
-    return dict(upgrade=upgrade, review=review, deferred=deferred and deferred[0],
+                        sorted(active), kept, suppressed, sorted(verified.items())))
+    return dict(upgrade=upgrade, review=review, verified=verified, deferred=deferred and deferred[0],
                 rejected=bool(saved and (saved['tidal_id'], 'reject') in active), history=history, revision=revision, kept=kept,
                 alternatives=sorted(upgrades + reviews, key=priority))
 
@@ -276,6 +283,13 @@ def choose(store, sid, action, target, revision, *, now=None):
 
 
 def initialize_manual(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS separate_verifications(
+        id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL, territory TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL REFERENCES snapshots(id), tidal_id INTEGER NOT NULL,
+        scope TEXT NOT NULL, alternate_id INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+        evidence TEXT NOT NULL, verified_at INTEGER NOT NULL, expired_at INTEGER)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS separate_by_album
+                  ON separate_verifications(album_id,territory)""")
     db.execute("""CREATE TABLE IF NOT EXISTS review_deferrals(
         snapshot_id TEXT PRIMARY KEY, until_ms INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS matching_pass(

@@ -15,6 +15,7 @@ from .offline_choices import (manual_choice, manual_exception, manual_preview,
 from .offline_store import _explain
 from .offline_choices import choices, choose, initialize_choices, latest_id
 from .policy import LOSSLESS, LOSSY
+from .track_matching import mbid
 from .offline_store import EvidenceStore, VERSION
 from .offline_watch import initialize_history, LATEST_SQL
 
@@ -359,6 +360,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
                 status = 'pending'
             db = g.store._db
             mutable = set(db.execute('SELECT DISTINCT album_id,territory FROM owner_choices'))
+            mutable.update(db.execute('SELECT DISTINCT album_id,territory FROM separate_verifications'))
             mutable.update(db.execute('SELECT album_id,territory FROM snapshots s JOIN review_deferrals h ON h.snapshot_id=s.id'))
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog_suppressions'").fetchone():
                 mutable.update(db.execute('SELECT album_id,territory FROM catalog_suppressions'))
@@ -488,6 +490,18 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             result = compare(data['library'], album)
             preview['exception'] = manual_exception(album, result)
             preview['best'] = dict(_explain(data['library'], [album], {'results': [result]})[0], album=album)
+        separate = []
+        for event, tid, body, at in g.store._db.execute("""
+                SELECT id,tidal_id,evidence,verified_at FROM separate_verifications
+                WHERE album_id=? AND territory=? ORDER BY id DESC""", key):
+            alternate = json.loads(body)
+            group = mbid(alternate.get('musicbrainz_release_group_id'))
+            link = None
+            if group and cfg and cfg.enabled:
+                link = f"{cfg.lidarr_url.rstrip('/')}/album/{group}"
+            separate.append(dict(title=alternate['title'], quality=quality(alternate), at=at,
+                                 tracks=len(alternate['tracks']), link=link,
+                                 active=state['verified'].get(tid) == event))
         verifications = []
         if cfg and cfg.enabled:
             records = g.store._db.execute("""
@@ -504,7 +518,7 @@ def create_portal(path, search=None, edition=None, *, configure=None):
             track['title'] for track in (best['album'].get('tracks') or [])
             if track.get('available') is False or track.get('stream_ready') is False
         ] if best else []
-        return render_template('offline.html', view='album', verifications=verifications,
+        return render_template('offline.html', view='album', verifications=verifications, separate=separate,
                                unavailable_tracks=unavailable_tracks,
                                saved=saved, preview=preview, manual_review=bool(followup),
                                data=data, best=best, kept=state['kept'],

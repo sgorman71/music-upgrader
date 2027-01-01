@@ -23,7 +23,7 @@ Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It 
 
 | Where | What to do |
 | --- | --- |
-| **Upgrades** | Compare quality, sample rates and track lists. Open the edition in Tidarr. After import, choose **Verify Upgrade**. |
+| **Upgrades** | Compare quality, sample rates and track lists. Open the edition in Tidarr. After import, choose **Verify Upgrade**. A matching higher-quality edition can also be verified under a separate Lidarr album. |
 | **Review** | Confirm a proposed edition, [find missing albums](docs/v2-service.md#guided-matching) one at a time, or resolve a manual comparison. |
 | **Library** | Search saved results by artist, album or outcome. Open an album for [Manual Match](docs/v2-service.md#manual-match), request history and decisions. |
 | **Settings** | Check provider usage, pauses and cooldowns before troubleshooting delays. |

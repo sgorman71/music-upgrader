@@ -11,14 +11,14 @@ import sqlite3
 import time
 
 from .adapters import AdapterError, LidarrClient, MetadataRateLimited, TidarrCatalogClient, positive_id
-from .track_matching import track_key
+from .track_matching import track_key, words, mbid
 from .metadata import contiguous, reported, rows, summary, text, track, unique_tracks
 from .offline_discovery import compare, eligibility, _usable
 from .offline_store import EvidenceStore, VERSION, _album
 from .policy import LOSSY
 from .offline_watch import LATEST_SQL, initialize_history, defer_catalog
 from .v2_catalog import collect, _edition
-from .offline_choices import (choices, latest_id, comparison, initialize_manual, manual_choice, manual_exception,
+from .offline_choices import (_scopes, choices, latest_id, comparison, initialize_manual, manual_choice, manual_exception,
                               manual_preview, recheck_interval, schedule)
 
 HOUR = 3600000
@@ -484,7 +484,79 @@ def _accepted_files(lib, edition):
         t.get('title') or 'Untitled track' for t in missing]
 
 
-def verify_upgrade(store, config, sid, client):
+def _edition_title(item):
+    # Keep version qualifiers, including remaster years, in the identity.
+    return words((item.get('title') or '') + ' ' + (item.get('version') or ''))
+
+
+def _same_tracks(edition, tracks):
+    expected = edition.get('tracks') or []
+    if not _usable(edition, expected) or len(expected) != len(tracks):
+        return False
+    titles = [_edition_title(t) for t in expected]
+    repeated = len(set(titles)) != len(titles)
+    if repeated and len({t.get('isrc') for t in expected}) != len(expected):
+        return False
+    for left, right in zip(sorted(expected, key=lambda t: (t['disc'], t['number'])), tracks):
+        if (left['disc'], left['number'], _edition_title(left)) != (
+                right['disc'], right['number'], _edition_title(right)):
+            return False
+        a, b = left.get('isrc'), right.get('isrc')
+        if (repeated and not (a and b)) or (a and b and a != b):
+            return False
+        if left.get('duration_ms') and right.get('duration_ms'):
+            if abs(left['duration_ms'] - right['duration_ms']) > 5000:
+                return False
+    return True
+
+
+def _separate_gain(baseline, alternate, tier):
+    files = alternate['files']
+    old = baseline['files']
+    if (not old or any(not f.get('sample_rate_hz') for f in files)
+            or min(f.get('channels') or 2 for f in files) < max(f.get('channels') or 2 for f in old)):
+        return False
+    if all(f['codec'].lower() == 'flac' and f['bits'] == 24 for f in files):
+        return all(f['codec'].lower() in LOSSY or 0 < (f.get('bits') or 0) < 24 for f in old)
+    if tier == 'LOSSLESS' and all(f['codec'].lower() in LOSSY for f in old):
+        return all(f['codec'].lower() == 'flac' and f['bits'] == 16 for f in files)
+    return _higher_sample_rate(baseline, alternate)
+
+
+def _alternate_fingerprint(record):
+    # The artist-scoped and full inventories may expand artist details differently.
+    return _fingerprint(dict(record, artist={}, artistId=summary(record)['artist_id']))
+
+
+def _separate_edition(old, original, offer, client, read):
+    edition = offer['album']
+    artist = original['artist_id']
+    if not artist or not words(original['artist']) or words(original['artist']) != words(edition.get('artist')):
+        return None, 'unchanged'
+    matches = [r for r in rows(read(client.albums, artist))
+               if r.get('artistId') == artist and r.get('id') != original['id']
+               and _edition_title(r) == _edition_title(edition)
+               and (r.get('statistics') or {}).get('trackFileCount')]
+    if len(matches) != 1:
+        return None, 'ambiguous' if matches else 'unchanged'
+    record = matches[0]
+    aid = positive_id(record['id'])
+    alternate = _detail(record, aid)
+    group = mbid(alternate.get('musicbrainz_release_group_id'))
+    if not group or group == mbid(original.get('musicbrainz_release_group_id')):
+        return None, 'ambiguous'
+    tracks = _track_list(read(client.tracks, aid), aid)
+    if not contiguous(tracks, alternate.get('disc_count')) or not _same_tracks(edition, tracks):
+        return None, 'incomplete'
+    alternate.update(tracks=tracks, files=_files(read(client.track_files, aid), aid), complete=True)
+    if eligibility(alternate) not in ('ceiling', 'eligible'):
+        return None, 'incomplete'
+    if not all(_separate_gain(base, alternate, offer['catalog_tier']) for base in (old, original)):
+        return None, 'unchanged'
+    return (alternate, _alternate_fingerprint(record)), 'separate'
+
+
+def verify_upgrade(store, config, sid, client, revision):
     """Verify fresh Lidarr metadata only. Never touch the catalog or audio files."""
     db = store._db
     data = store.inspect(sid)
@@ -494,10 +566,10 @@ def verify_upgrade(store, config, sid, client):
     state = choices(store, data)
     offer = state['upgrade']
     if (country != config.territory.upper() or latest_id(store, sid) != sid
-            or not offer):
+            or not offer or revision != state['revision']):
         raise KeyError('Stale upgrade')
 
-    def read(fetch):
+    def read(fetch, target=aid):
         now = time.time_ns() // 1000000
         if db.execute('SELECT 1 FROM library_backoff WHERE until_ms>?', (now,)).fetchone():
             raise ValueError('Lidarr unavailable')
@@ -506,7 +578,7 @@ def verify_upgrade(store, config, sid, client):
             if config.rolling_24h:
                 db.execute("""INSERT INTO sync_charges VALUES ('lidarr',?,1)
                     ON CONFLICT(provider,at) DO UPDATE SET attempts=attempts+1""", (now,))
-        return fetch(aid)
+        return fetch(target)
 
     record = read(client.album)
     lib = _detail(record, aid)
@@ -517,11 +589,14 @@ def verify_upgrade(store, config, sid, client):
     lib['tracks'] = _track_list(read(client.tracks), aid)
     lib['files'] = _files(read(client.track_files), aid)
     lib['complete'] = contiguous(lib['tracks'], lib.get('disc_count'))
+    original = lib
     omitted = []
+    different_tracks = False
     if offer.get('accepted') or offer.get('manual'):
-        lib, omitted = _accepted_files(lib, offer['album'])
+        lib, omitted = _accepted_files(original, offer['album'])
         if lib is None:
-            return sid, 'incomplete'
+            different_tracks = True
+            lib = original
     gate = eligibility(lib)
     if gate not in ('ceiling', 'eligible') or not lib.get('title') or not lib.get('track_count'):
         return sid, 'incomplete'
@@ -533,20 +608,37 @@ def verify_upgrade(store, config, sid, client):
     lossless_upgrade = (formats == {('flac', 16)} and
                         any(f['codec'].lower() in LOSSY for f in old['files']) and
                         all((f.get('bits') or 0) <= 16 or f['codec'].lower() in LOSSY for f in old['files']))
-    if not (ceiling or rate_upgrade or lossless_upgrade):
-        return sid, 'unchanged'
+    if different_tracks or not (ceiling or rate_upgrade or lossless_upgrade):
+        if eligibility(original) not in ('eligible', 'ceiling'):
+            return sid, 'incomplete'
+        separate, outcome = _separate_edition(old, original, offer, client, read)
+        if different_tracks and outcome == 'unchanged':
+            return sid, 'incomplete'
+        if not separate:
+            return sid, outcome
+    else:
+        separate = None
 
     now = time.time_ns() // 1000000
     due = WAIT_FOR_CHANGE if ceiling else now + recheck_interval()
     with store.atomic():
         # Take the write lock after I/O and revalidate against concurrent discovery.
-        if not db.execute('UPDATE sync_queue SET fingerprint=? WHERE album_id=? AND territory=?',
-                          (_fingerprint(record), *key)).rowcount:
+        if not db.execute('''UPDATE sync_queue SET fingerprint=coalesce(?,fingerprint)
+                             WHERE album_id=? AND territory=?''',
+                          (None if separate else _fingerprint(record), *key)).rowcount:
             raise KeyError('Inventory changed')
         current = choices(store, data)
         if (latest_id(store, sid) != sid or current['revision'] != state['revision'] or not current['upgrade']
                 or manual_preview(db, key)):
             raise KeyError('Stale upgrade')
+        if separate:
+            alternate, fingerprint = separate
+            db.execute('''INSERT INTO separate_verifications
+                (album_id,territory,snapshot_id,tidal_id,scope,alternate_id,fingerprint,evidence,verified_at)
+                VALUES (?,?,?,?,?,?,?,?,?)''',
+                (*key, sid, offer['tidal_id'], _scopes(old, offer)['keep'], alternate['id'],
+                 fingerprint, json.dumps(alternate), now))
+            return sid, 'separate'
         meta = {} if ceiling else {k: data.get(k) for k in
                                    ('manual', 'search_complete', 'search_total', 'search_pages', 'source_complete')}
         result = store.ingest(lib, [] if ceiling else data['candidates'], territory=country,
@@ -765,6 +857,11 @@ class Scheduler:
         return lib
 
     def _inventory(self):
+        active = self.db.execute('''SELECT id,alternate_id,fingerprint,evidence
+            FROM separate_verifications WHERE territory=? AND expired_at IS NULL''',
+            (self.country,)).fetchall()
+        alternates = {row[1] for row in active}
+        fingerprints = {}
         current, seen, unknown = {}, set(), set()
         for record in rows(self._request('lidarr', self.lidarr.all_albums)):
             aid = positive_id(record.get('id'))
@@ -780,6 +877,8 @@ class Scheduler:
             item = summary(record)
             if item['has_files']:
                 current[aid] = (_fingerprint(record), item)
+                if aid in alternates:
+                    fingerprints[aid] = _alternate_fingerprint(record)
         now = self.now()
         with self.store.atomic():
             self.db.execute('UPDATE sync_state SET inventory_due=?,last_sync=?', (now + 6 * HOUR, now))
@@ -836,6 +935,25 @@ class Scheduler:
             self.db.execute('DELETE FROM sync_cache WHERE expires<=?', (now,))
             if not existing:
                 _queue_imports(self.db, self.country, now)
+
+        # A failed file read must not block ordinary inventory or replay the
+        # entire library on every retry. Keep unconfirmed evidence until next sync.
+        self._recheck_separate(active, fingerprints, unknown, now)
+
+    def _recheck_separate(self, active, fingerprints, unknown, now):
+        checked = {}
+        for event, alternate, fingerprint, body in active:
+            if alternate in unknown:
+                continue
+            if fingerprints.get(alternate) != fingerprint:
+                self.db.execute('UPDATE separate_verifications SET expired_at=? WHERE id=?', (now, event))
+                continue
+            if alternate not in checked:
+                raw = self._request('lidarr', lambda: self.lidarr.track_files(alternate))
+                checked[alternate] = _files(raw, alternate)
+            if sorted(checked[alternate], key=lambda f: f['id']) != sorted(
+                    json.loads(body)['files'], key=lambda f: f['id']):
+                self.db.execute('UPDATE separate_verifications SET expired_at=? WHERE id=?', (now, event))
 
     def _discard(self, aid):
         self.db.execute('DELETE FROM sync_steps WHERE territory=? AND album_id=?', (self.country, aid))

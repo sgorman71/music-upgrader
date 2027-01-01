@@ -25,7 +25,7 @@ flowchart TB
 2. **Compare editions.** The [matcher](../src/music_upgrader/offline_discovery.py) assesses identity, recording versions, track alignment and catalog quality separately. A matching title alone cannot establish an upgrade.
 3. **Save evidence.** The [store](../src/music_upgrader/offline_store.py) retains snapshots and candidate metadata. A versioned decision can be recomputed from saved evidence without repeating the search.
 4. **Apply choices.** The [choice rules](../src/music_upgrader/offline_choices.py) evaluate the latest evidence and owner decisions before pagination. A raw review result may have no actionable improvement. Mixed-quality libraries need evidence of a gain without sacrificing quality on other paired tracks.
-5. **Verify a replacement.** The portal reads Lidarr again. Accepted editions can have different track lists. Omitted library tracks remain visible as warnings. See [verification criteria](v2-service.md#daily-use).
+5. **Verify a replacement.** The portal reads Lidarr again. A verified separate edition is recorded against the specific offer without replacing the original snapshot. Accepted editions can have different track lists. Omitted library tracks remain visible as warnings. See [verification criteria](v2-service.md#daily-use).
 
 A manual preview is separate from the last saved result. A queued preview temporarily takes precedence in the UI. An exception needs a decision, while a clear match can complete automatically. Request history survives retirement of the Watchlist. [Scheduling](v2-service.md#enable-read-only-discovery) now uses ordinary discovery deadlines.
 

@@ -94,7 +94,8 @@ def create_app(database, *, password_hash=None, no_password=False, session_secre
             def verify(sid):
                 client = LidarrClient(sync_config.lidarr_url, sync_config.lidarr_key)
                 try:
-                    current, outcome = verify_upgrade(g.store, sync_config, sid, client)
+                    current, outcome = verify_upgrade(
+                        g.store, sync_config, sid, client, request.form.get('revision'))
                 except KeyError:
                     return redirect(url_for('detail', sid=sid, changed=1), 303)
                 except (ValueError, TypeError, AttributeError, OverflowError, OSError):

@@ -71,7 +71,7 @@
 {% if coverage.held %}<small>{{ coverage.held }} on hold</small>{% endif %}
 </section>
 {% endmacro %}
-{% macro match(best,link,status,sid=none) %}
+{% macro match(best,link,status,sid=none,revision=none) %}
 {% if best %}
 <p><strong>{{ best.album.title }}{% if best.album.version %} ({{ best.album.version }}){% endif %}</strong> · {{ tier(best) }}</p>
 {% if best.missing and status in ('review','recommend') %}<p role="alert">Warning · {{ best.missing }} library tracks unpaired. Check the track list before choosing this edition.</p>{% endif %}
@@ -87,7 +87,8 @@
 {% if can_verify and sid and view in ('album','upgrades') %}
 <form method="post" action="{{ url_for('verify',sid=sid) }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button class="secondary">{{ 'Retry verification' if request.args.get('verification') else 'Verify Upgrade' }}</button></form>
+<input type="hidden" name="revision" value="{{ revision }}">
+<button class="secondary">{{ 'Retry verification' if request.args.get('verification') and request.args.get('verification') != 'separate' else 'Verify Upgrade' }}</button></form>
 {% endif %}</div>{% endif %}
 {% endif %}
 {% endmacro %}
@@ -157,12 +158,20 @@
 {% if verified.omitted %}<p class="notice">Warning · Omitted from the accepted edition: {{ verified.omitted|join(', ') }}</p>{% endif %}
 <small>{{ verified.at|local_time }}</small></article>
 {% endif %}
-{% set issue={'unchanged':'Lidarr does not show a higher quality yet. Wait for import to finish, then retry.',
+{% for item in separate if item.active %}
+<article role="status"><h2>Upgrade verified · Separate edition</h2>
+<p>{{ item.title }} is already in your library.</p>
+<p>Original · {{ quality(lib) }}<br>Separate edition · {{ item.quality }} · All {{ item.tracks }} tracks verified</p>
+{% if item.link %}<a href="{{ item.link }}" target="_blank" rel="noopener noreferrer">View verified edition in Lidarr ↗</a>{% endif %}
+<small>{{ item.at|local_time }}</small></article>
+{% endfor %}
+{% set issue={'ambiguous':'Lidarr could not identify a unique separate edition. Review the matching albums in Lidarr.',
+'unchanged':'Lidarr does not show a higher quality yet. Check the imported edition and file quality in Lidarr before retrying.',
 'incomplete':'Lidarr could not confirm a complete set of tracks, files and quality details.',
 'mixed':'Lidarr reports mixed file qualities. Check the replacement tracks.',
 'identity':'The Lidarr album identity changed. Check the album before retrying.',
 'unavailable':'Could not read the latest Lidarr details. Check Lidarr access and retry.'}.get(request.args.get('verification')) %}
-{% if issue %}<p role="alert">{{ issue }} Your upgrade opportunity is still saved.</p>{% endif %}
+{% if issue and state.upgrade %}<p role="alert">{{ issue }} Your upgrade opportunity is still saved.</p>{% endif %}
 {% if request.args.get('changed') %}<p role="alert">{% if data.manual=='confirmed' and not preview %}Showing the latest saved match. Quality was assessed separately.{% else %}This comparison changed. Review the latest evidence before deciding again.{% endif %}</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Decision saved. <a href="/">Upgrades</a> · <a href="/review">Review queue</a></p>{% endif %}
 {% if d.status!='unavailable' %}
@@ -214,7 +223,7 @@
 {% for option in [state.upgrade,state.review] if option %}
 {% set kind='review' if option==state.review else 'recommend' %}
 <h2>{{ labels[kind] }} · {{ quality(lib) }} → {{ tier(option) }}</h2>
-{{ match(option, link if kind=='recommend' else none, kind,d.snapshot_id) }}
+{{ match(option, link if kind=='recommend' else none, kind,d.snapshot_id,state.revision) }}
 {{ compare(lib,option,kind=='review') }}
 {{ controls(d.snapshot_id,state.revision,option,kind) }}
 {% endfor %}
@@ -238,7 +247,7 @@
 
 {% if state.deferred and not (verifications and verifications[0].sid==d.snapshot_id) %}<p role="status">Keeping your copy. Deferred until {{ state.deferred|local_time }}.</p>
 {% elif state.rejected %}<p>Edition rejected. Automatic searches will continue.</p>{% endif %}
-{% if best and not state.rejected and (saved or d.status not in ('not_found','review','recommend')) %}
+{% if best and best.tidal_id not in state.verified and not state.rejected and (saved or d.status not in ('not_found','review','recommend')) %}
 {{ match(best,none,d.status) }}{{ compare(lib,best) }}
 {% if saved and not preview and not state.deferred and data.manual!='confirmed' and d.status not in ('ceiling','unavailable') %}
 <div class="actions">
@@ -258,7 +267,8 @@
 <small>Checked · {{ data.observed_at|local_time }}</small>
 {% if d.eligible_at %}<small>Next check eligible · {{ d.eligible_at|local_time }}</small>
 {% elif d.next_step and d.status in ('coverage','unknown','pending','incomplete','edition','not_found') %}<small>{{ followup(d) }}</small>{% endif %}
-{% if state.history or verifications %}<details open><summary>Decision history</summary>
+{% if state.history or verifications or separate %}<details open><summary>Decision history</summary>
+{% for item in separate %}<p>Verified separate edition · {{ item.title }} · {{ item.quality }} · {{ item.at|local_time }}{% if not item.active %} · Historical{% endif %}</p>{% endfor %}
 {% for item in verifications %}<p>Verified in Lidarr · {{ item.previous }} → {{ item.current }} · {{ item.at|local_time }}{% if item.omitted %} · Omitted tracks: {{ item.omitted|join(', ') }}{% endif %}</p>{% endfor %}
 {% for item in state.history %}<div class="line"><span>{{ {'keep':'Kept current files','accept':'Edition accepted','reject':'Different recording','skip':'Skipped for 7 days','undo':'Decision undone'}[item.action] }} · {{ item.created_at|local_time if item.created_at else 'Imported preference' }}{% if item.until_ms %} · Until {{ item.until_ms|local_time }}{% endif %}</span>
 {% if item.active %}{{ decide(d.snapshot_id,state.revision,'undo',item.id,'Undo') }}{% endif %}</div>{% endfor %}</details>{% endif %}
@@ -321,7 +331,7 @@ Manual comparisons · {{ sync.tidarr_used - sync.background_used }} reads · {{ 
 {% else %}<span>{{ outcome(row.status,row.reason) }}</span>{% endif %}
 {% if view=='library' %}<span role="tooltip" id="hint-{{ loop.index }}">{{ row.explanation or status_help['hires_unverified' if row.reason=='hires_unverified' else row.status] }} {{ followup(row) }}</span></span>{% endif %}
 </div>
-{% if row.best %}{{ match(row.best,row.link,row.status,row.snapshot_id) }}
+{% if row.best %}{{ match(row.best,row.link,row.status,row.snapshot_id,row.revision) }}
 {% if row.revision %}{{ compare(lib,row.best,view=='review') }}{{ controls(row.snapshot_id,row.revision,row.best,row.status) }}{% endif %}
 {% endif %}</article>
 {% else %}<article>
