@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Verify a higher-quality edition imported as a separate Lidarr album while keeping the original album and its discovery schedule (`1f720d8`).
+
 ### Security
 
 - The V1 import API returns a fixed review message with HTTP 409 and the existing review link. Permission tests use an inert fixture.

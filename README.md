@@ -30,7 +30,31 @@ Music Upgrader V2 compares the files Lidarr reports with editions in Tidarr. It 
 
 **Use Tidarr Edition** confirms the recording. Only a qualifying improvement appears in Upgrades. **Keep Mine & Defer** schedules another comparison in 30–60 days. Routine discovery covers eligible albums automatically. Verified 24-bit FLAC albums skip catalog checks until their inventory changes.
 
-See the [partial edition example](docs/v2-service.md#confirm-matches) before accepting a match with missing tracks. See [Daily use](docs/v2-service.md#daily-use) for missing tracks, Tidal requests and verification rules.
+### How it works
+
+In this example, you want a higher-quality copy of *Low Tide* by The Signal Lamps without losing a bonus track. The screenshots use sample data. To follow along with your own library, [enable sync](docs/v2-service.md#enable-read-only-discovery) and configure the [Tidarr edition link](docs/configuration.md#v2-runtime-options).
+
+**1. Find the album.** Search **Library** by artist or title. *Low Tide* shows a possible Hi-Res upgrade, but only three of four tracks match.
+
+![Library results with Low Tide and its unpaired track warning near the bottom](docs/images/library.png)
+
+**2. Review the proposed match.** Go to **Review → Confirm Matches** and open *Low Tide*. You can also open the album directly from Library.
+
+![Confirm Matches queue with Field Notes and Low Tide awaiting a decision](docs/images/confirm.png)
+
+**3. Check what you would lose.** Expand **Compare tracks**. The Tidarr edition ends after “Long Way Home.” Only your copy has “Harbor Lights (Bonus).” Choose **Keep Mine & Defer** to wait, or **Use Tidarr Edition** if you want the three-track edition. Accepting the match saves your decision and leaves your files untouched.
+
+![Side-by-side track lists showing Harbor Lights (Bonus) only in the library](docs/images/partial-edition-review.png)
+
+**4. Import the edition separately.** In **Upgrades**, choose **Open edition in Tidarr**. Handle the download in Tidarr and the import in Lidarr. To keep the bonus track, make sure Lidarr will add a separate album before proceeding. Once the import finishes, return to Music Upgrader and select **Verify Upgrade**.
+
+![Low Tide upgrade offer with Open edition in Tidarr and Verify Upgrade controls](docs/images/low-tide-upgrade.png)
+
+**5. Check both copies.** Look for **Upgrade verified · Separate edition**. Lidarr reports 24-bit FLAC at 96 kHz for all three imported tracks. The original remains at 16-bit FLAC and 44.1 kHz. Use **View verified edition in Lidarr** to inspect the new copy.
+
+![Verification result showing both qualities and the accepted edition in decision history](docs/images/separate-edition.png)
+
+If verification stays pending, [check the imported files](docs/troubleshooting.md) and review the [verification rules](docs/v2-service.md#upgrades-and-verification).
 
 ## Reference
 
